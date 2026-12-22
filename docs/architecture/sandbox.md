@@ -22,6 +22,13 @@ disso o grupo de processos é encerrado e a execução volta como erro de execu�
 (`runtime_error`), com o que coube e o aviso `OUTPUT_LIMIT_NOTICE` no início de `stderr`. Não há
 status próprio no contrato. O log do servidor registra só o tamanho das saídas.
 
+### Disponibilidade
+
+`GET /capabilities` só anuncia as linguagens depois que um programa mínimo roda no mesmo envelope da
+execução, em até 5 s; se falhar, o motivo vai para o log como aviso. Cada compilador é procurado no mesmo
+caminho que a compilação usa (`executor/toolchain.rs`). Um resultado completo vale até o servidor
+reiniciar; com algo faltando, a checagem se repete a pedido, no máximo uma por vez e a cada 60 s.
+
 ### Vagas, tempo total e limpeza
 
 - **Vagas.** `JUDGE_CONCURRENCY` limita as execuções simultâneas do servidor. Uma conta usa no máximo
