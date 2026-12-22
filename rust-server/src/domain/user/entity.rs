@@ -119,4 +119,10 @@ impl RefreshToken {
     pub fn usable(&self, now: DateTime<Utc>) -> bool {
         self.revoked_at.is_none() && self.expires_at > now
     }
+
+    pub fn rotated_within(&self, now: DateTime<Utc>, window: chrono::Duration) -> bool {
+        self.replaced_by.is_some()
+            && self.expires_at > now
+            && self.revoked_at.is_some_and(|at| now - at <= window)
+    }
 }

@@ -101,6 +101,19 @@ pub struct SessionResponse {
     pub expires_in_secs: i64,
 }
 
+/// What the page learns about a session kept in cookies.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieSessionResponse {
+    pub expires_in_secs: i64,
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthCodePayload {
+    pub code: String,
+}
+
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshPayload {
@@ -119,6 +132,8 @@ pub struct AuthMethodsResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersResponse {
     pub providers: Vec<&'static str>,
+    /// This server can keep the session in cookies the page cannot read.
+    pub cookie_session: bool,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
