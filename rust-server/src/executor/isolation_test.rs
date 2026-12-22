@@ -5,33 +5,12 @@ use uuid::Uuid;
 
 use super::failure::CompileFailure;
 use super::sandbox::{COMPILE_MAX_STDERR_BYTES, CompileSandbox, absolute_path};
-use super::{compile_code, toolchain};
+use super::toolchain::{configured, locate_real};
+use super::{ExecVerdict, compile_code, run_compiled};
+use crate::file::RunLimits;
+use crate::test_toolchain::{self, Tool, ready};
 
-pub(crate) fn toolchains_required() -> bool {
-    std::env::var("ZEILE_REQUIRE_TOOLCHAINS").is_ok_and(|v| !v.is_empty() && v != "0")
-}
-
-/// Skips when a tool is missing, unless the environment requires all of them.
-pub(crate) fn ready(tools: &[&str]) -> bool {
-    let missing: Vec<&str> = ["bwrap", "prlimit"]
-        .iter()
-        .chain(tools)
-        .copied()
-        .filter(|tool| !Path::new(&toolchain::locate(tool)).is_absolute())
-        .collect();
-
-    if missing.is_empty() {
-        return true;
-    }
-
-    assert!(
-        !toolchains_required(),
-        "required toolchain missing: {missing:?}"
-    );
-    eprintln!("{missing:?} missing; test skipped");
-
-    false
-}
+const SHELL: &[Tool] = &[Tool::Bwrap, Tool::Prlimit, Tool::Shell];
 
 struct TestDir(PathBuf);
 
@@ -94,7 +73,7 @@ async fn wait_until(condition: impl Fn() -> bool) -> bool {
 
 #[tokio::test]
 async fn an_interrupted_compilation_leaves_no_process_behind() {
-    if !ready(&["sh"]) {
+    if !ready(SHELL) {
         return;
     }
 
@@ -113,7 +92,7 @@ async fn an_interrupted_compilation_leaves_no_process_behind() {
 
 #[tokio::test]
 async fn an_abandoned_compilation_leaves_no_process_behind() {
-    if !ready(&["sh"]) {
+    if !ready(SHELL) {
         return;
     }
 
@@ -142,7 +121,7 @@ async fn an_abandoned_compilation_leaves_no_process_behind() {
 
 #[tokio::test]
 async fn a_long_cpp_compilation_is_interrupted_within_its_budget() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -170,7 +149,7 @@ async fn a_long_cpp_compilation_is_interrupted_within_its_budget() {
 
 #[tokio::test]
 async fn an_expanding_macro_is_interrupted_before_verification() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -198,7 +177,7 @@ async fn an_expanding_macro_is_interrupted_before_verification() {
 
 #[tokio::test]
 async fn the_compiler_does_not_receive_the_servers_environment() {
-    if !ready(&["env"]) {
+    if !ready(SHELL) {
         return;
     }
 
@@ -221,7 +200,7 @@ async fn the_compiler_does_not_receive_the_servers_environment() {
 
 #[tokio::test]
 async fn compiler_output_is_kept_up_to_a_limit() {
-    if !ready(&["head"]) {
+    if !ready(SHELL) {
         return;
     }
 
@@ -241,7 +220,7 @@ async fn compiler_output_is_kept_up_to_a_limit() {
 
 #[tokio::test]
 async fn a_generated_file_has_a_size_limit() {
-    if !ready(&["head"]) {
+    if !ready(SHELL) {
         return;
     }
 
@@ -257,7 +236,7 @@ async fn a_generated_file_has_a_size_limit() {
 
 #[tokio::test]
 async fn a_missing_compiler_is_an_invocation_failure() {
-    if !ready(&[]) {
+    if !ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -272,6 +251,120 @@ async fn a_missing_compiler_is_an_invocation_failure() {
         matches!(failure, CompileFailure::Invocation { .. }),
         "{failure:?}"
     );
+}
+
+#[tokio::test]
+async fn the_shared_cache_is_writable_by_the_compiler() {
+    if !ready(SHELL) {
+        return;
+    }
+
+    let dir = TestDir::new();
+    let sandbox = dir.sandbox(10_000).with_shared_cache();
+    let file = sandbox.cache_path(&format!("test_{}", Uuid::new_v4().simple()));
+    let script = format!("echo kept > {file} && cat {file} && rm {file}");
+
+    let output = sandbox
+        .run("sh", &["-c", &script])
+        .await
+        .expect("should finish");
+
+    assert!(sandbox.cache.is_some());
+    assert_eq!(output.stdout, b"kept\n", "{}", output.diagnostics());
+}
+
+const CHILD_LANGUAGE: &str = "ZEILE_TEST_CHILD_LANGUAGE";
+const CHILD_RAN: &str = "child compiled and ran the program";
+
+/// Body of `a_compiler_is_found_with_only_the_servers_path`. It runs in its own
+/// process because it depends on environment variables other tests also read.
+#[tokio::test]
+async fn child_compiles_without_compiler_variables() {
+    let Ok(language) = std::env::var(CHILD_LANGUAGE) else {
+        return;
+    };
+
+    for variable in ["GO_PATH", "CPP_PATH", "ZIG_PATH"] {
+        assert!(std::env::var_os(variable).is_none(), "{variable} is set");
+    }
+
+    let code = match language.as_str() {
+        "go" => "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"found\") }\n",
+        "cpp" => "#include <iostream>\nint main() { std::cout << \"found\\n\"; }\n",
+        _ => {
+            "const std = @import(\"std\");\npub fn main() void { _ = std.fs.File.stdout().write(\"found\\n\") catch {}; }\n"
+        }
+    };
+
+    let program = compile_code(&language, code, "test_child")
+        .await
+        .unwrap_or_else(|failure| panic!("{language}: {failure}"));
+    let result = run_compiled(&program, None, RunLimits::default()).await;
+
+    assert_eq!(result.verdict, ExecVerdict::Ok, "{result:?}");
+    assert_eq!(result.stdout, "found\n");
+    println!("{CHILD_RAN}");
+}
+
+/// The server image installs Go and Zig outside `/usr/bin` and sets no variable.
+#[test]
+fn a_compiler_is_found_with_only_the_servers_path() {
+    let extra_dir = std::env::temp_dir().join(format!("zeile_path_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&extra_dir).expect("directory");
+
+    for (language, tools, variable, name) in [
+        ("go", test_toolchain::GO, "GO_PATH", "go"),
+        ("cpp", test_toolchain::CPP, "CPP_PATH", "clang++"),
+        ("zig", test_toolchain::ZIG, "ZIG_PATH", "zig"),
+    ] {
+        if !ready(tools) {
+            continue;
+        }
+
+        let compiler = PathBuf::from(super::toolchain::locate(&configured(variable, name)));
+        let outside_usr_bin = if language == "cpp" {
+            std::os::unix::fs::symlink(&compiler, extra_dir.join(name)).expect("symlink");
+            extra_dir.clone()
+        } else {
+            PathBuf::from(locate_real(&compiler.to_string_lossy()))
+                .parent()
+                .expect("compiler directory")
+                .to_path_buf()
+        };
+        assert_ne!(outside_usr_bin, Path::new("/usr/bin"));
+
+        let server_path = std::env::var("PATH").unwrap_or_default();
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "executor::isolation_test::child_compiles_without_compiler_variables",
+                "--nocapture",
+            ])
+            .env_remove("GO_PATH")
+            .env_remove("CPP_PATH")
+            .env_remove("ZIG_PATH")
+            .env(CHILD_LANGUAGE, language)
+            .env(
+                "PATH",
+                format!("{}:{server_path}", outside_usr_bin.display()),
+            )
+            .output()
+            .expect("child test");
+
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert!(
+            output.status.success() && text.contains(CHILD_RAN),
+            "{language} in {}: {text}",
+            outside_usr_bin.display()
+        );
+    }
+
+    std::fs::remove_dir_all(&extra_dir).ok();
 }
 
 fn rust_sources(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -326,7 +419,9 @@ fn compilers_are_only_started_by_the_executor() {
             .to_string_lossy()
             .to_string();
 
-        let is_test = relative.contains("_test") || relative.starts_with("test_");
+        let is_test = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("test"));
         if relative.starts_with("executor/") || is_test {
             continue;
         }

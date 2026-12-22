@@ -1,5 +1,13 @@
 use std::path::{Path, PathBuf};
 
+/// Compiler named by `variable`, or `default` when it is absent or empty.
+pub fn configured(variable: &str, default: &str) -> String {
+    std::env::var(variable)
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
 /// Resolves a compiler with the server's `PATH`. The sandbox only knows
 /// `/usr/bin:/bin`, so a bare name installed elsewhere would not be found there.
 pub fn locate(program: &str) -> String {
