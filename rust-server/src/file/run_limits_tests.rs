@@ -1,4 +1,5 @@
 use super::{RunLimits, RunOutcome, run_safe_bin};
+use crate::test_toolchain;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,16 +31,6 @@ impl Drop for TempPath {
     }
 }
 
-fn sandbox_available() -> bool {
-    let available = ["bwrap", "prlimit"]
-        .iter()
-        .all(|tool| PathBuf::from("/usr/bin").join(tool).exists());
-    if !available {
-        eprintln!("bwrap/prlimit missing; test skipped");
-    }
-    available
-}
-
 /// Runs a shell script as the sandboxed program. The outer timeout turns a run
 /// that never returns into a failure instead of a hung suite.
 async fn run_script(body: &str, stdin: Option<&str>, limits: RunLimits) -> RunOutcome {
@@ -58,7 +49,7 @@ async fn run_script(body: &str, stdin: Option<&str>, limits: RunLimits) -> RunOu
 
 #[tokio::test]
 async fn a_regular_program_keeps_its_streams_and_exit_status() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -80,7 +71,7 @@ async fn a_regular_program_keeps_its_streams_and_exit_status() {
 
 #[tokio::test]
 async fn endless_output_stops_at_the_limit_with_a_notice() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -112,7 +103,7 @@ async fn endless_output_stops_at_the_limit_with_a_notice() {
 
 #[tokio::test]
 async fn output_exactly_at_the_limit_is_not_truncated() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -131,7 +122,7 @@ async fn output_exactly_at_the_limit_is_not_truncated() {
 
 #[tokio::test]
 async fn one_byte_past_the_limit_is_truncated() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -148,7 +139,7 @@ async fn one_byte_past_the_limit_is_truncated() {
 
 #[tokio::test]
 async fn unread_input_respects_the_time_limit() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -162,7 +153,7 @@ async fn unread_input_respects_the_time_limit() {
 
 #[tokio::test]
 async fn large_input_is_read_whole_and_echoed_back() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -179,7 +170,7 @@ async fn large_input_is_read_whole_and_echoed_back() {
 
 #[tokio::test]
 async fn closing_the_input_early_is_not_an_error() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -197,7 +188,7 @@ async fn closing_the_input_early_is_not_an_error() {
 
 #[tokio::test]
 async fn a_background_descendant_does_not_hold_the_run() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -210,7 +201,7 @@ async fn a_background_descendant_does_not_hold_the_run() {
 
 #[tokio::test]
 async fn the_execution_slot_returns_after_a_program_ignores_its_input() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
@@ -236,7 +227,7 @@ async fn the_execution_slot_returns_after_a_program_ignores_its_input() {
 
 #[tokio::test]
 async fn truncated_multi_byte_output_stays_valid_text() {
-    if !sandbox_available() {
+    if !test_toolchain::ready(test_toolchain::SANDBOX) {
         return;
     }
 
