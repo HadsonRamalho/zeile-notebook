@@ -94,7 +94,7 @@ export function serveTsxDependencies(network: ExternalNetwork) {
 
 export function serveSqlEngine(network: ExternalNetwork) {
   network.serveFile(
-    "https://sql.js.org/dist/sql-wasm.wasm",
+    "https://cdn.jsdelivr.net/npm/sql.js@1.14.1/dist/sql-wasm.wasm",
     packages.resolve("sql.js/dist/sql-wasm.wasm"),
     "application/wasm",
   );
