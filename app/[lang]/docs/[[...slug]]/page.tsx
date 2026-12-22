@@ -10,6 +10,7 @@ import {
   DocsPage,
   DocsTitle,
 } from "@/components/docs/layout-page";
+import { PythonProvider } from "@/features/notebook/context/python-context";
 import { getDocPage, getDocPages, getDocSource, getHeadings } from "@/lib/docs";
 import { getMDXComponents } from "@/mdx-components";
 
@@ -35,16 +36,18 @@ export default async function Page(
       </div>
       <DocsBody className="grid xl:grid-cols-[1fr_250px] gap-8 max-w-none! w-full">
         <div className="min-w-0">
-          <MDXRemote
-            source={source}
-            components={getMDXComponents()}
-            options={{
-              mdxOptions: {
-                remarkPlugins: [remarkGfm],
-                rehypePlugins: [rehypeSlug],
-              },
-            }}
-          />
+          <PythonProvider key={slug.join("/")}>
+            <MDXRemote
+              source={source}
+              components={getMDXComponents()}
+              options={{
+                mdxOptions: {
+                  remarkPlugins: [remarkGfm],
+                  rehypePlugins: [rehypeSlug],
+                },
+              }}
+            />
+          </PythonProvider>
         </div>
         <aside className="hidden xl:block">
           <div className="sticky top-24">

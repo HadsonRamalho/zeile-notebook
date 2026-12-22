@@ -21,9 +21,15 @@ export function storeSession(
 ) {
   const maxAge = Math.max(session.expiresInSecs - MARGIN_SECS, 60);
 
-  setCookie(tokenCookieName(account), session.accessToken, { maxAge });
+  // Not every browser assumes `lax`. Without it, code running in a sandboxed
+  // frame could make requests that carry these cookies.
+  setCookie(tokenCookieName(account), session.accessToken, {
+    maxAge,
+    sameSite: "lax",
+  });
   setCookie(refreshCookieName(account), session.refreshToken, {
     maxAge: REFRESH_COOKIE_MAX_AGE,
+    sameSite: "lax",
   });
 }
 

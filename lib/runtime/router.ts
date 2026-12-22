@@ -119,7 +119,10 @@ export function getActiveAccount(): AccountType {
 }
 
 export function setActiveAccount(account: AccountType) {
-  setCookie(ACCOUNT_COOKIE, account, { maxAge: COOKIE_MAX_AGE });
+  setCookie(ACCOUNT_COOKIE, account, {
+    maxAge: COOKIE_MAX_AGE,
+    sameSite: "lax",
+  });
 }
 
 export function tokenCookieName(account: AccountType = getActiveAccount()) {

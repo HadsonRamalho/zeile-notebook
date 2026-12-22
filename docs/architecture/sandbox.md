@@ -25,24 +25,41 @@ status próprio no contrato. O log do servidor registra só o tamanho das saída
 Este é o lado de referência: qualquer garantia nova do lado cliente que pretenda ter paridade
 com o servidor testa a hipótese contra este parágrafo primeiro.
 
-## Cliente: Web Worker + timeout para TSX e Pyodide 🔴 (Q113)
+## Cliente: Python em Worker dentro de iframe 🔴 (Q113)
 
-Hoje nenhum dos dois roda isolado de tempo: `runTsxInSandbox` (`lib/sandbox/tsx-sandbox.ts`) só
-isola via `iframe`, sem timeout; `runPythonInSandbox` (`lib/sandbox/python-sandbox.ts`) roda
-`pyodide.runPythonAsync` direto na thread principal, sem limite algum — um `while True` do
-usuário trava a aba.
+O Pyodide roda em um Worker criado **dentro** de um iframe `sandbox="allow-scripts"`
+(`lib/sandbox/python-frame.ts`). O iframe dá a origem opaca, que o Worker herda: sem cookies, sem
+armazenamento e sem a página do app. Um Worker criado pela própria página teria a origem do app, e
+por isso não basta. O Worker permite interromper um código que não termina sem travar a aba.
 
-Os dois passam a rodar em Web Worker, com `terminate()` disparado por timeout — o equivalente
-de cliente ao `wall_ms` que o servidor já impõe via `prlimit`. sql.js (`stores/sql-db-store.ts`)
-entra na mesma auditoria: se uma query do usuário puder rodar por tempo arbitrário, precisa do
-mesmo tratamento.
+- **Um ambiente por caderno.** `PythonProvider` (`features/notebook/context/python-context.tsx`)
+  dá um `PythonSandbox` aos blocos de uma página e o descarta quando ela fecha. Blocos do mesmo
+  caderno compartilham variáveis e rodam um por vez.
+- **Limite de tempo.** 60 s (`PYTHON_TIME_LIMIT_MS`), contados só durante o programa: o download do
+  Pyodide e dos pacotes que o código importa fica de fora. Um download pedido pelo próprio programa
+  (`micropip.install`) conta. No limite, ou no botão de parar, o iframe é removido; o próximo bloco
+  abre outro, e a tela avisa que as variáveis foram perdidas.
+- **Mensagens.** Página e iframe conversam por uma porta privada (`MessageChannel`), entregue uma
+  vez ao iframe recém-criado. O código do usuário controla o Worker inteiro, então tudo o que vem
+  dele passa por `parseFromPython` (`lib/sandbox/python-protocol.ts`), que confere forma, id da
+  execução e tamanho: 1 MiB de texto, 20 figuras, 16 MiB de figuras. O script do iframe, fora do
+  alcance desse código, encerra um Worker que envia mensagens sem parar.
+- **Arquivos do Pyodide.** O service worker não controla um iframe de origem opaca, e o cache do
+  navegador pode não valer para ele. A página baixa os arquivos da distribuição do Pyodide, só pelo nome e sem
+  credenciais, e os entrega ao Worker. Assim o cache e o uso offline continuam valendo.
+- **Sem página.** `js.document` não existe, e `input()` mostra um erro. `plt.show()` entrega a figura
+  como PNG, que aparece no bloco.
+
+O TSX (`lib/sandbox/tsx-sandbox.ts`) roda em iframe, mas ainda sem limite de tempo. sql.js
+(`stores/sql-db-store.ts`) roda na página e precisa do mesmo tratamento.
 
 ## `allow-same-origin` é proibido no iframe TSX, para sempre 🔴 (Q114)
 
 O iframe de preview hoje usa `sandbox="allow-scripts"` (`tsx-editor.tsx:51`). Isso é
 correto **enquanto `allow-same-origin` nunca for adicionado** — a combinação dos dois anula o
-isolamento: o conteúdo do iframe passa a poder acessar o DOM da página pai. Um teste de guarda
-falha se essa combinação aparecer no atributo `sandbox` de qualquer iframe do editor.
+isolamento: o conteúdo do iframe passa a poder acessar o DOM da página pai. O iframe do Python
+segue a mesma regra. Um teste de guarda (`lib/sandbox/isolation-guard.test.ts`) falha se
+`allow-same-origin` aparecer no código do app, ou se o Pyodide for carregado fora do Worker isolado.
 
 A neutralização adicional de `window.parent` (`Object.defineProperty(window, 'parent', { get:
 () => undefined })`, `tsx-sandbox.ts:69`) continua existindo como defesa em profundidade, não
@@ -55,6 +72,14 @@ como substituto do atributo correto.
 Q fecha isso), mas registrado aqui para não ficar invisível: qualquer decisão futura de travar
 o `sandbox.md` mais a fundo revisita este ponto primeiro.
 
+## Rede: o Python acessa a internet, sem a sessão ⚪
+
+O código Python pode usar a rede (`js.fetch`, `WebSocket`, `micropip`). As requisições saem com
+`Origin: null` e sem os cookies da sessão, mesmo com `credentials: "include"`. Isso depende do
+`SameSite=Lax` gravado em `lib/api/session.ts`, porque nem todo navegador o assume. O que sobra: ele alcança
+qualquer servidor que o navegador de quem executa alcança, e pode enviar para fora o que o próprio
+caderno contém. Bloquear isso quebraria a leitura de dados externos.
+
 ## Paridade cliente↔servidor declarada com gaps explícitos 🟡 (Q115)
 
 Toda garantia nova do lado servidor exige a mesma pergunta do lado cliente — mesmo que a
@@ -62,10 +87,10 @@ resposta seja "não se aplica, e é por isso":
 
 | Garantia | Servidor | Cliente |
 |---|---|---|
-| Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Worker + `terminate()` (Q113) |
-| Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | **Gap aceito** — a saída fica na aba do próprio usuário |
+| Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Python: 60 s, ambiente recriado (Q113). TSX e SQL: **gap conhecido** |
+| Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | Python: 1 MiB, com aviso de corte. TSX e SQL: **gap aceito** — a saída fica na aba do próprio usuário |
 | Memória | `prlimit --as` | **Gap aceito** — Worker não impõe teto de heap do V8/WASM; dano fica local à aba do próprio usuário |
-| Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — `esm.sh` no importmap do TSX (acima); Pyodide baixa pacotes por import |
+| Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — `esm.sh` no importmap do TSX (acima); Python com rede livre e sem a sessão (acima) |
 | Filesystem | `bwrap` com bind read-only, workspace isolado por sessão | Não se aplica — não há filesystem real no navegador |
 | Isolamento de processo | `--unshare-all --die-with-parent --new-session` | iframe `sandbox="allow-scripts"` (sem `allow-same-origin`, Q114) + Worker |
 

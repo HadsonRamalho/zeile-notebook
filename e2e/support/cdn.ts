@@ -98,3 +98,28 @@ export function serveSqlEngine(network: ExternalNetwork) {
     "application/wasm",
   );
 }
+
+const PYODIDE_FILES = {
+  "pyodide.js": "text/javascript",
+  "pyodide.asm.js": "text/javascript",
+  "pyodide.asm.wasm": "application/wasm",
+  "pyodide-lock.json": "application/json",
+  "python_stdlib.zip": "application/zip",
+};
+
+export const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v0.25.0/full/";
+
+export function pyodideFile(name: keyof typeof PYODIDE_FILES) {
+  return packages.resolve(`pyodide/${name}`);
+}
+
+/** Python itself. Packages such as numpy are not part of the npm package. */
+export function servePyodide(network: ExternalNetwork) {
+  for (const [name, contentType] of Object.entries(PYODIDE_FILES)) {
+    network.serveFile(
+      `${PYODIDE_URL}${name}`,
+      pyodideFile(name as keyof typeof PYODIDE_FILES),
+      contentType,
+    );
+  }
+}
