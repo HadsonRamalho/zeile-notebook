@@ -27,6 +27,8 @@ pub mod admin;
 pub mod auth;
 pub mod challenge;
 #[cfg(test)]
+mod challenge_judge_test;
+#[cfg(test)]
 mod desktop_shell_test;
 pub mod docs;
 #[cfg(test)]
@@ -41,6 +43,8 @@ mod oauth_test;
 mod rate_limit_global_test;
 
 pub mod permissions;
+#[cfg(test)]
+mod run_languages_test;
 pub mod run_rust;
 #[cfg(test)]
 mod run_rust_test;

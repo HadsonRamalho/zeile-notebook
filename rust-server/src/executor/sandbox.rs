@@ -261,16 +261,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stuck_compilation_is_interrupted_by_the_watchdog() {
-        let exists = |b: &str| {
-            std::process::Command::new("sh")
-                .args(["-c", &format!("command -v {b}")])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        };
-
-        if !exists("bwrap") || !exists("prlimit") {
-            eprintln!("bwrap/prlimit missing; test skipped");
+        if !crate::test_toolchain::ready(crate::test_toolchain::SANDBOX) {
             return;
         }
 
