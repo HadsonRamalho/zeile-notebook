@@ -5,6 +5,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::failure::CompileFailure;
+use super::in_use::{self, InUse};
 
 const REMOVAL_RETRY: Duration = Duration::from_millis(500);
 
@@ -13,6 +14,7 @@ const REMOVAL_RETRY: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 pub struct Workspace {
     dir: PathBuf,
+    _in_use: InUse,
 }
 
 impl Workspace {
@@ -22,9 +24,13 @@ impl Workspace {
             Uuid::new_v4().simple()
         ));
 
+        let in_use = in_use::hold(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| CompileFailure::Workspace(e.to_string()))?;
 
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            _in_use: in_use,
+        })
     }
 
     pub async fn write(&self, name: &str, contents: &str) -> Result<(), CompileFailure> {
@@ -60,11 +66,12 @@ impl Drop for Workspace {
     }
 }
 
-/// Path of a compiled program. Keeps the workspace alive while it is in use.
+/// Path of a compiled program. Keeps its directory alive while it is in use.
 #[derive(Debug)]
 pub struct CompiledProgram {
     path: String,
     _workspace: Option<Workspace>,
+    _in_use: Option<InUse>,
 }
 
 impl CompiledProgram {
@@ -72,13 +79,15 @@ impl CompiledProgram {
         Self {
             path: workspace.file(name),
             _workspace: Some(workspace),
+            _in_use: None,
         }
     }
 
-    pub fn in_session(path: String) -> Self {
+    pub fn in_session(path: String, in_use: InUse) -> Self {
         Self {
             path,
             _workspace: None,
+            _in_use: Some(in_use),
         }
     }
 }
@@ -113,5 +122,23 @@ mod tests {
 
         assert!(!std::path::Path::new(&path).exists());
         assert!(second.dir.exists());
+    }
+
+    #[test]
+    fn cleanup_leaves_a_directory_alone_while_it_is_used() {
+        let workspace = Workspace::create("test_workspace", "in_use").expect("workspace");
+        let dir = workspace.dir.clone();
+        let program = CompiledProgram::in_workspace(workspace, "main");
+
+        assert_eq!(in_use::if_idle(&dir, || ()), None);
+        drop(program);
+        assert_eq!(in_use::if_idle(&dir, || ()), Some(()));
+
+        let session = std::path::Path::new("files/test_session_in_use");
+        let program = CompiledProgram::in_session("app.wasm".into(), in_use::hold(session));
+
+        assert_eq!(in_use::if_idle(session, || ()), None);
+        drop(program);
+        assert_eq!(in_use::if_idle(session, || ()), Some(()));
     }
 }

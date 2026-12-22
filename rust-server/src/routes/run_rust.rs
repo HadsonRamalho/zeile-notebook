@@ -14,30 +14,18 @@ pub async fn run_rust_routes() -> OpenApiRouter<Arc<AppState>> {
         .route("/capabilities", get(api_get_execution_capabilities))
         .route(
             "/run",
-            post(verify_request).route_layer(crate::rate_limit!(
-                "run-rust",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(verify_request).route_layer(crate::execution_limit!("run-rust")),
         )
         .route(
             "/run/go",
-            post(verify_go_request).route_layer(crate::rate_limit!(
-                "run-go",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(verify_go_request).route_layer(crate::execution_limit!("run-go")),
         )
         .route(
             "/run/cpp",
-            post(verify_cpp_request).route_layer(crate::rate_limit!(
-                "run-cpp",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(verify_cpp_request).route_layer(crate::execution_limit!("run-cpp")),
         )
         .route(
             "/run/zig",
-            post(verify_zig_request).route_layer(crate::rate_limit!(
-                "run-zig",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(verify_zig_request).route_layer(crate::execution_limit!("run-zig")),
         )
 }

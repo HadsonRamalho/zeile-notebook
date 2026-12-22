@@ -31,6 +31,12 @@ pub const LOGIN: Quota = Quota::new(10, 60);
 pub const PASSWORD_RESET: Quota = Quota::new(5, 300);
 pub const TEAM_INVITE: Quota = Quota::new(20, 3600);
 pub const JUDGE: Quota = Quota::new(10, 60);
+
+/// Executions of one account, over every language and challenge route together.
+/// It equals the sum of the six per-route `JUDGE` quotas, so no account gets less
+/// than when they were counted per origin.
+pub const EXECUTION_USER: Quota = Quota::new(60, 60);
+
 pub const REGISTER: Quota = Quota::new(5, 3600);
 
 /// Legitimate rotation happens every 15 minutes per session; the slack covers
@@ -143,6 +149,22 @@ macro_rules! rate_limit {
     };
 }
 
+/// Quota for the routes that run code: per account when there is one, whatever
+/// the origin, and per origin and route for everyone else.
+#[macro_export]
+macro_rules! execution_limit {
+    ($bucket:expr) => {
+        axum::middleware::from_fn_with_state(
+            $crate::middleware::rate_limit::RateLimit::new(
+                $crate::middleware::rate_limit::shared(),
+                $bucket,
+                $crate::middleware::rate_limit::JUDGE,
+            ),
+            $crate::middleware::rate_limit::enforce_execution,
+        )
+    };
+}
+
 #[derive(Clone)]
 pub struct RateLimit {
     limiter: Arc<RateLimiter>,
@@ -160,15 +182,21 @@ impl RateLimit {
     }
 }
 
+/// The address of the connection itself. Forwarding headers are written by the
+/// client, so they never identify one.
+pub fn client_ip(peer: SocketAddr) -> String {
+    peer.ip().to_string()
+}
+
 pub fn client_key(request: &Request) -> String {
     request
         .extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip().to_string())
+        .map(|info| client_ip(info.0))
         .unwrap_or_else(|| "no-origin".to_string())
 }
 
-fn limited_response(bucket: &str, client: &str, retry_after: u64) -> Response {
+pub(crate) fn limited_response(bucket: &str, client: &str, retry_after: u64) -> Response {
     tracing::warn!("rate limit hit on {bucket} by {client}; releases in {retry_after}s");
 
     let mut response = (
@@ -199,6 +227,24 @@ pub async fn enforce(State(config): State<RateLimit>, request: Request, next: Ne
     {
         Decision::Allowed => next.run(request).await,
         Decision::Limited { retry_after } => limited_response(config.bucket, &client, retry_after),
+    }
+}
+
+pub async fn enforce_execution(
+    State(config): State<RateLimit>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(user) = request_user(request.headers()).await else {
+        return enforce(State(config), request, next).await;
+    };
+
+    match config
+        .limiter
+        .check("execution-user", &user, EXECUTION_USER, Instant::now())
+    {
+        Decision::Allowed => next.run(request).await,
+        Decision::Limited { retry_after } => limited_response("execution-user", &user, retry_after),
     }
 }
 

@@ -7,18 +7,21 @@ use crate::executor::failure::CompileFailure;
 use crate::executor::sandbox::{CompileSandbox, CompilerOutput};
 use crate::executor::toolchain::{configured, go_root, locate, locate_real};
 use crate::executor::workspace::{CompiledProgram, Workspace};
-use crate::file::{RunLimits, RunOutcome, run_safe_bin, setup_user_env};
+use crate::file::{RunLimits, RunOutcome, run_safe_bin, session_dir, setup_user_env};
 use crate::sec::ast::rust::verify_rust_ast;
 use crate::sec::{
     diff_new_lines, header_baseline_source, verify_code, verify_cpp_code, verify_cpp_preprocessed,
     verify_go_code, verify_zig_code,
 };
 
+pub mod cache;
 pub mod capabilities;
 pub mod failure;
+pub mod in_use;
 #[cfg(test)]
 mod isolation_test;
 pub mod sandbox;
+pub mod slots;
 pub mod toolchain;
 pub mod workspace;
 
@@ -181,16 +184,17 @@ pub fn sandbox_rust(abs_project_path: String) -> CompileSandbox {
 async fn compile_rust(code: &str, safe_session: &str) -> Result<CompiledProgram, CompileFailure> {
     compile_rust_with_warnings(code, safe_session)
         .await
-        .map(|(path, _)| CompiledProgram::in_session(path))
+        .map(|(program, _)| program)
 }
 
 pub async fn compile_rust_with_warnings(
     code: &str,
     safe_session: &str,
-) -> Result<(String, String), CompileFailure> {
+) -> Result<(CompiledProgram, String), CompileFailure> {
     verify_code(code).map_err(CompileFailure::SecurityRejected)?;
     verify_rust_ast(code).map_err(CompileFailure::SecurityRejected)?;
 
+    let in_use = in_use::hold(&session_dir(safe_session));
     let project_path = setup_user_env(safe_session).await;
     let src_path = project_path.join("src");
     let file_path = src_path.join("main.rs");
@@ -256,7 +260,7 @@ pub async fn compile_rust_with_warnings(
     });
 
     info!("Rust submission compiled: {}", path);
-    Ok((path, formatted_errors))
+    Ok((CompiledProgram::in_session(path, in_use), formatted_errors))
 }
 
 const CPP_LIMIT_MARKERS: &[&str] = &[
@@ -311,8 +315,8 @@ async fn compile_go(code: &str, safe_session: &str) -> Result<CompiledProgram, C
 
     let compile_output = sandbox
         .clone()
-        .with_env("GOCACHE", sandbox.cache_path("go-build"))
-        .with_env("GOMODCACHE", sandbox.cache_path("go-mod"))
+        .with_env("GOCACHE", sandbox.cache_path(cache::GO_BUILD))
+        .with_env("GOMODCACHE", sandbox.cache_path(cache::GO_MOD))
         .with_env("GOPATH", "/app/.go")
         .with_env("CGO_ENABLED", "0")
         .with_env("GOTOOLCHAIN", "local")
@@ -428,7 +432,7 @@ async fn compile_zig(code: &str, safe_session: &str) -> Result<CompiledProgram, 
         .with_compiler(&zig_path)
         .with_shared_cache();
 
-    let global_cache = sandbox.cache_path("zig");
+    let global_cache = sandbox.cache_path(cache::ZIG);
 
     let compile_output = sandbox
         .run(

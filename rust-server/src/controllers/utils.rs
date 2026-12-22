@@ -4,8 +4,10 @@ use hyper::StatusCode;
 use pwhash::bcrypt;
 use rand::Rng;
 use std::env;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::file::LOG_DIR;
 use crate::models::error::ApiError;
 
 const ONE_SECOND: u64 = 1000;
@@ -236,6 +238,10 @@ pub fn extract_module_name(code: &str) -> Option<String> {
     None
 }
 
+/// Parents of the per-compilation directories. They are shared by every session,
+/// so cleanup looks inside them instead of removing them.
+const COMPILATION_PARENTS: [&str; 3] = ["go", "cpp", "zig"];
+
 pub async fn auto_delete_files() {
     let mins = ONE_MINUTE * 20;
     let check_interval = Duration::from_millis(mins);
@@ -248,31 +254,120 @@ pub async fn auto_delete_files() {
 
         println!("LOG: [GC] starting cleanup scan...");
 
-        let mut entries = match tokio::fs::read_dir("files").await {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        let removed = tokio::task::spawn_blocking(move || {
+            let cache = crate::executor::cache::existing_dir();
+            clean_old_files(Path::new("files"), cache.as_deref(), max_lifetime)
+        })
+        .await
+        .unwrap_or(0);
 
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-
-            if path.is_dir()
-                && let Ok(metadata) = tokio::fs::metadata(&path).await
-                && let Ok(modified) = metadata.modified()
-                && let Ok(age) = SystemTime::now().duration_since(modified)
-                && age > max_lifetime
-            {
-                println!("LOG: [GC] removing old folder: {:?}", path);
-                if let Err(e) = tokio::fs::remove_dir_all(&path).await {
-                    eprintln!("ERROR: [GC] failed to delete {:?}: {}", path, e);
-                }
-            }
-        }
-        println!("LOG: [GC] scan finished.");
+        println!("LOG: [GC] scan finished; {removed} folder(s) removed.");
     }
 }
 
-pub const LOG_DIR: &str = "logs";
+/// Removes session folders older than `max_age`, except those in use and the
+/// shared build cache, which has its own ceiling.
+pub fn clean_old_files(root: &Path, cache: Option<&Path>, max_age: Duration) -> u64 {
+    let holds_cache = |path: &Path| {
+        cache.is_some_and(|cache| {
+            std::fs::canonicalize(path).is_ok_and(|absolute| cache.starts_with(absolute))
+        })
+    };
+
+    let mut removed = 0;
+    for path in subfolders(root) {
+        let is_parent = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| COMPILATION_PARENTS.contains(&name));
+
+        if is_parent {
+            for compilation in subfolders(&path) {
+                removed += u64::from(remove_if_old_and_idle(root, &compilation, max_age));
+            }
+        } else if !holds_cache(&path) {
+            removed += u64::from(remove_if_old_and_idle(root, &path, max_age));
+        }
+    }
+    removed
+}
+
+fn subfolders(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn remove_if_old_and_idle(root: &Path, path: &Path, max_age: Duration) -> bool {
+    let is_old = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| age_of(&metadata))
+        .is_some_and(|age| age > max_age);
+    if !is_old {
+        return false;
+    }
+
+    // Moving is instant, so a session that starts right after finds no folder
+    // and creates its own instead of sharing one that is being deleted.
+    let discarded = root.join(format!(".removed-{}", uuid::Uuid::new_v4().simple()));
+    let moved = crate::executor::in_use::if_idle(path, || std::fs::rename(path, &discarded));
+
+    match moved {
+        None => false,
+        Some(Ok(())) => {
+            if let Err(e) = std::fs::remove_dir_all(&discarded) {
+                eprintln!("ERROR: [GC] failed to delete {discarded:?}: {e}");
+            }
+            true
+        }
+        Some(Err(e)) => {
+            eprintln!("ERROR: [GC] failed to move {path:?}: {e}");
+            false
+        }
+    }
+}
+
+const SIZE_CHECK_INTERVAL: Duration = Duration::from_millis(ONE_MINUTE * 5);
+
+/// Longer than any compilation, so the wait only runs out if one is stuck.
+const CACHE_DRAIN: Duration = Duration::from_millis(ONE_MINUTE * 3);
+
+const DEFAULT_BUILD_CACHE_MAX_MB: u64 = 2048;
+
+const DEFAULT_LOG_MAX_MB: u64 = 512;
+
+fn megabytes_from_env(var: &str, default: u64) -> u64 {
+    env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|mb| *mb > 0)
+        .unwrap_or(default)
+        .saturating_mul(1024 * 1024)
+}
+
+pub fn build_cache_max_bytes() -> u64 {
+    megabytes_from_env("ZEILE_BUILD_CACHE_MAX_MB", DEFAULT_BUILD_CACHE_MAX_MB)
+}
+
+pub fn log_max_bytes() -> u64 {
+    megabytes_from_env("ZEILE_LOG_MAX_MB", DEFAULT_LOG_MAX_MB)
+}
+
+pub async fn auto_trim_build_cache() {
+    let max_bytes = build_cache_max_bytes();
+
+    loop {
+        if let Some(dir) = crate::executor::cache::existing_dir() {
+            crate::executor::cache::trim(dir, max_bytes, CACHE_DRAIN).await;
+        }
+
+        tokio::time::sleep(SIZE_CHECK_INTERVAL).await;
+    }
+}
 
 pub const DEFAULT_LOG_RETENTION_DAYS: u64 = 3;
 
@@ -356,6 +451,43 @@ pub async fn clean_old_logs(root: &str, retention: Duration) -> u64 {
     removed
 }
 
+/// Removes the oldest records until all of them together fit in `max_bytes`.
+pub fn trim_logs(root: &Path, max_bytes: u64) -> u64 {
+    let mut records: Vec<(SystemTime, PathBuf, u64)> = subfolders(root)
+        .iter()
+        .filter_map(|session| std::fs::read_dir(session).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|record| {
+            let metadata = record.metadata().ok().filter(|m| m.is_file())?;
+            let size = crate::file::file_disk_size(&metadata);
+            Some((metadata.modified().ok()?, record.path(), size))
+        })
+        .collect();
+
+    let mut total: u64 = records.iter().map(|(_, _, size)| size).sum();
+    if total <= max_bytes {
+        return 0;
+    }
+
+    records.sort();
+
+    let mut removed = 0;
+    for (_, path, size) in records {
+        if total <= max_bytes {
+            break;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                removed += 1;
+                total -= size;
+            }
+            Err(e) => eprintln!("ERROR: [GC] failed to remove log {path:?}: {e}"),
+        }
+    }
+    removed
+}
+
 /// Removes expired refresh tokens. Without this the table grows forever with
 /// rows that no longer authorize anything.
 pub async fn auto_delete_refresh_tokens(
@@ -383,12 +515,21 @@ pub async fn auto_delete_logs() {
         retention.as_secs() / ONE_DAY.as_secs()
     );
 
+    let max_bytes = log_max_bytes();
+
     loop {
-        tokio::time::sleep(ONE_DAY).await;
+        let trimmed = tokio::task::spawn_blocking(move || trim_logs(Path::new(LOG_DIR), max_bytes))
+            .await
+            .unwrap_or(0);
+        let expired = clean_old_logs(LOG_DIR, retention).await;
 
-        let removed = clean_old_logs(LOG_DIR, retention).await;
+        if trimmed + expired > 0 {
+            println!(
+                "LOG: [GC] log cleanup removed {expired} expired and {trimmed} excess record(s)."
+            );
+        }
 
-        println!("LOG: [GC] log retention finished; {removed} record(s) removed.");
+        tokio::time::sleep(SIZE_CHECK_INTERVAL).await;
     }
 }
 
@@ -405,6 +546,10 @@ pub fn get_email_credentials() -> Result<(String, String), String> {
     let credentials = (smtp_username, smtp_password);
     Ok(credentials)
 }
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod cleanup_tests;
 
 #[cfg(test)]
 mod tests {
