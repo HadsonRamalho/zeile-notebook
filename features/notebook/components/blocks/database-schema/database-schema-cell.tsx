@@ -1,7 +1,6 @@
 "use client";
 
 import "@xyflow/react/dist/style.css";
-import { catchErrorSync } from "@catcherjs/core";
 import {
   addEdge,
   applyEdgeChanges,
@@ -14,16 +13,13 @@ import {
 } from "@xyflow/react";
 import { Maximize2, Minimize2, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type DatabaseSchemaGraph,
+  loadDatabaseSchemaGraph,
+} from "@/features/notebook/lib/database-schema-graph";
 import { cn } from "@/lib/utils";
 import { schemaEdgeTypes } from "./deletable-edge";
 import { type SchemaTableNode, schemaNodeTypes } from "./schema-table-node";
-
-interface DatabaseSchemaGraph {
-  nodes: SchemaTableNode[];
-  edges: Edge[];
-}
-
-const emptyGraph: DatabaseSchemaGraph = { nodes: [], edges: [] };
 
 const usersIdField = "users-id";
 const postsUserIdField = "posts-user_id";
@@ -68,59 +64,6 @@ export const defaultDatabaseSchemaContent = JSON.stringify({
   ],
 } satisfies DatabaseSchemaGraph);
 
-// content saved before fields had their own `id` used the field's name as
-// the handle id; here every field without a stable `id` gets one, preserving
-// existing connections by using the old handle (the field's name) as the
-// migration reference.
-function withStableFieldIds(graph: DatabaseSchemaGraph): DatabaseSchemaGraph {
-  let changed = false;
-  const idByOldHandle = new Map<string, string>();
-
-  const nodes = graph.nodes.map((node) => {
-    const schema = node.data?.schema;
-    if (!Array.isArray(schema)) return node;
-
-    const nextSchema = schema.map((field) => {
-      if (field.id) return field;
-      changed = true;
-      const newId = crypto.randomUUID();
-      idByOldHandle.set(`${node.id}:${field.title}`, newId);
-      return { ...field, id: newId };
-    });
-
-    return changed
-      ? { ...node, data: { ...node.data, schema: nextSchema } }
-      : node;
-  });
-
-  if (!changed) return graph;
-
-  const edges = graph.edges.map((edge) => {
-    const sourceKey = `${edge.source}:${edge.sourceHandle}`;
-    const targetKey = `${edge.target}:${edge.targetHandle}`;
-    const sourceHandle =
-      idByOldHandle.get(sourceKey) ?? edge.sourceHandle ?? null;
-    const targetHandle =
-      idByOldHandle.get(targetKey) ?? edge.targetHandle ?? null;
-    return { ...edge, sourceHandle, targetHandle };
-  });
-
-  return { nodes, edges };
-}
-
-function parseGraph(content: string): DatabaseSchemaGraph {
-  if (!content) return emptyGraph;
-  // old/invalid content: start from an empty schema
-  const result = catchErrorSync(() => JSON.parse(content));
-  if (result.isOk()) {
-    const parsed = result.data;
-    if (Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
-      return withStableFieldIds(parsed);
-    }
-  }
-  return emptyGraph;
-}
-
 interface DatabaseSchemaCellProps {
   content: string;
   onChange: (content: string) => void;
@@ -133,7 +76,7 @@ export function DatabaseSchemaCell({
   canWrite,
 }: DatabaseSchemaCellProps) {
   const [fullscreen, setFullscreen] = useState(false);
-  const initial = useRef(parseGraph(content)).current;
+  const initial = useRef(loadDatabaseSchemaGraph(content)).current;
   const [nodes, setNodes] = useState<SchemaTableNode[]>(initial.nodes);
   const [edges, setEdges] = useState<Edge[]>(initial.edges);
   const lastSyncedContent = useRef(content);
@@ -145,7 +88,7 @@ export function DatabaseSchemaCell({
 
   useEffect(() => {
     if (content === lastSyncedContent.current) return;
-    const graph = parseGraph(content);
+    const graph = loadDatabaseSchemaGraph(content);
     lastSyncedContent.current = content;
     setNodes(graph.nodes);
     setEdges(graph.edges);

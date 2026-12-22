@@ -30,7 +30,7 @@ use super::entity::{
 };
 use super::judge::{judge_submission, limits_for, normalize};
 use super::repository;
-use super::service::require_notebook;
+use super::service::{check_property_spec, check_stored_cases, require_notebook};
 
 async fn conn_from(
     state: &AppState,
@@ -181,6 +181,13 @@ pub async fn api_update_challenge(
     )
     .await?;
 
+    if payload.judge_mode == Some(JudgeMode::Property)
+        && payload.property_spec.is_none()
+        && let Some(spec) = &existing.property_spec
+    {
+        check_property_spec(spec).map_err(ApiError::Request)?;
+    }
+
     let changes = UpdateChallenge {
         title: payload.title,
         statement_md: payload.statement_md,
@@ -228,7 +235,7 @@ pub async fn api_add_test_case(
         weight: payload.weight.unwrap_or(1).max(0),
         ord: payload.ord.unwrap_or(0),
     };
-    let created = repository::create_test_case(&mut conn, &new_case).await?;
+    let created = repository::create_test_case_within_limits(&mut conn, &new_case).await?;
     Ok((
         StatusCode::CREATED,
         Json(TestCaseCreatedResponse { id: created.id }),
@@ -454,6 +461,8 @@ pub async fn api_run_samples(
     )
     .await?;
 
+    let (count, bytes) = repository::stored_cases_size(&mut conn, id).await?;
+    check_stored_cases(count, bytes).map_err(ApiError::Request)?;
     let samples = repository::list_public_test_cases(&mut conn, id).await?;
     let limits = limits_for(ch.time_limit_ms, ch.mem_limit_kb);
     let session = format!("run_{}", Uuid::new_v4());
