@@ -80,9 +80,8 @@ mod tests {
 
     #[test]
     fn embedded_migrations_apply_from_scratch_and_are_idempotent() {
-        let db_url = match std::env::var("TEST_MIGRATION_DATABASE_URL") {
-            Ok(url) => url,
-            Err(_) => return,
+        let Some(db_url) = crate::test_toolchain::database_url() else {
+            return;
         };
 
         ensure_test_database_migrated(&db_url);
@@ -108,9 +107,8 @@ mod tests {
 
     #[test]
     fn guard_accepts_a_database_migrated_up_to_the_binary() {
-        let db_url = match std::env::var("TEST_MIGRATION_DATABASE_URL") {
-            Ok(url) => url,
-            Err(_) => return,
+        let Some(db_url) = crate::test_toolchain::database_url() else {
+            return;
         };
 
         ensure_test_database_migrated(&db_url);
@@ -121,9 +119,8 @@ mod tests {
 
     #[test]
     fn guard_rejects_a_database_ahead_of_the_binary() {
-        let db_url = match std::env::var("TEST_MIGRATION_DATABASE_URL") {
-            Ok(url) => url,
-            Err(_) => return,
+        let Some(db_url) = crate::test_toolchain::database_url() else {
+            return;
         };
 
         ensure_test_database_migrated(&db_url);
