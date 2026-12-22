@@ -227,7 +227,7 @@ export function BlockContent({
           content={block.content}
           onChange={(val) => updateBlock(block.id, val)}
           canWrite={canEditContent}
-          notebookId={doc?.id ?? "default"}
+          notebookId={notebookId ?? doc?.id ?? "default"}
           blockId={block.id}
         />
       ) : block.type === "typst" ? (
