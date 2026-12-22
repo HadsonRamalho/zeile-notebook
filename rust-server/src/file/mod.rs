@@ -277,6 +277,32 @@ enum RunEnd {
     Failed(std::io::Error),
 }
 
+/// Where the server looks for `prlimit` and `bwrap` to start a run.
+pub const SANDBOX_TOOLS_PATH: &str = "/usr/bin:/bin";
+
+/// Every run already needs `prlimit`, and without arguments it only prints its
+/// own limits, so it works as a program that is sure to exist.
+const PROBE_PROGRAM: &str = "/usr/bin/prlimit";
+
+fn envelope_command(binary_path: &str, limits: RunLimits, tools_path: &str) -> Command {
+    let mut cmd = Command::new("prlimit");
+    cmd.args(run_envelope_args(binary_path, limits));
+
+    cmd.env_clear();
+    cmd.env("PATH", tools_path);
+
+    cmd
+}
+
+/// Runs a harmless program exactly like a submission. The error says why the
+/// isolated environment did not work.
+pub async fn probe_sandbox(tools_path: &str, limits: RunLimits) -> Result<(), String> {
+    let cmd = envelope_command(PROBE_PROGRAM, limits, tools_path);
+    let out = run_command(cmd, None, limits.wall_ms).await;
+
+    if out.exit_ok { Ok(()) } else { Err(out.stderr) }
+}
+
 pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLimits) -> RunOutcome {
     let path_obj = Path::new(binary_path);
     if !path_obj.exists() {
@@ -290,11 +316,7 @@ pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLim
         };
     }
 
-    let mut cmd = Command::new("prlimit");
-    cmd.args(run_envelope_args(binary_path, limits));
-
-    cmd.env_clear();
-    cmd.env("PATH", "/usr/bin:/bin");
+    let cmd = envelope_command(binary_path, limits, SANDBOX_TOOLS_PATH);
 
     info!("COMMAND: {:?}", cmd);
 
