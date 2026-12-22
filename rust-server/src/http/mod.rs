@@ -5,11 +5,7 @@ use axum::http::HeaderMap;
 use diesel_async::AsyncPgConnection;
 use diesel_async::pooled_connection::deadpool::Pool;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::process::Command;
-use tokio::time::timeout;
 use tracing::error;
 use tracing::info;
 use uuid::Uuid;
@@ -20,20 +16,20 @@ use crate::controllers::jwt::extract_claims_from_header;
 use crate::controllers::permissions::{TargetCtx, require};
 use crate::controllers::utils::extract_module_name;
 use crate::executor::ExecStatus;
+use crate::executor::failure::CompileFailure;
 use crate::executor::sanitize_session;
 use crate::executor::{
-    compile_rust_with_warnings, project_absolute_path, run_compiled, sandbox_rust,
+    compile_code, compile_rust_with_warnings, project_absolute_path, run_compiled, sandbox_rust,
 };
 use crate::file::RunLimits;
 use crate::file::register_log;
-use crate::file::run_safe_bin;
 use crate::file::setup_user_env;
 use crate::models::state::AppState;
 use crate::sec::ast::rust::verify_rust_ast;
 use crate::sec::verify_code;
-use crate::sec::verify_cpp_code;
-use crate::sec::verify_go_code;
-use crate::sec::verify_zig_code;
+
+#[cfg(test)]
+mod native_block_test;
 
 fn ok_response(stdout: String, stderr: String) -> CodeResponse {
     CodeResponse {
@@ -228,7 +224,8 @@ pub async fn verify_request(
     let (bin_path, warnings) = match compile_rust_with_warnings(&payload.code, &safe_session).await
     {
         Ok(compiled) => compiled,
-        Err(msg) => {
+        Err(failed) => {
+            let msg = failed.to_string();
             error!("Compilation failed.");
             let error_code = if msg.contains("file not found for module") {
                 "MODULE_NOT_FOUND"
@@ -250,26 +247,109 @@ pub async fn verify_request(
     })
 }
 
-#[utoipa::path(post, path = "/run/go", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
-pub async fn verify_go_request(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Json(payload): Json<CodeRequest>,
-) -> Json<CodeResponse> {
-    if !cfg!(unix) {
-        return Json(unsupported_execution());
+struct NativeLanguage {
+    key: &'static str,
+    label: &'static str,
+}
+
+const GO: NativeLanguage = NativeLanguage {
+    key: "go",
+    label: "Go",
+};
+
+const CPP: NativeLanguage = NativeLanguage {
+    key: "cpp",
+    label: "C++",
+};
+
+const ZIG: NativeLanguage = NativeLanguage {
+    key: "zig",
+    label: "Zig",
+};
+
+fn compile_failure_response(label: &str, failed: CompileFailure) -> CodeResponse {
+    match failed {
+        CompileFailure::SecurityRejected(reason) => {
+            failure(ExecStatus::SecurityRejected, "SECURITY_REJECTED", reason)
+        }
+        CompileFailure::Diagnostics { diagnostics, .. } => failure(
+            ExecStatus::CompileError,
+            "COMPILE_ERROR",
+            format!("Erro de Compilação {label}:\n{diagnostics}"),
+        ),
+        CompileFailure::ResourceLimit { .. } => failure(
+            ExecStatus::SecurityRejected,
+            "COMPILATION_RESOURCE_LIMIT",
+            "Segurança: compilação bloqueada por exceder os limites de recurso (possível bomba de compilação — template/include/macro).".to_string(),
+        ),
+        CompileFailure::Timeout { .. } => failure(
+            ExecStatus::SecurityRejected,
+            "COMPILATION_TIMEOUT",
+            "Segurança: compilação bloqueada por exceder o tempo limite (possível bomba de compilação / negação de serviço).".to_string(),
+        ),
+        CompileFailure::Invocation { detail, .. } => failure(
+            ExecStatus::Internal,
+            "COMPILER_INVOCATION_FAILED",
+            format!("Falha ao invocar compilador {label}: {detail}"),
+        ),
+        CompileFailure::Workspace(detail) => failure(
+            ExecStatus::Internal,
+            "FILE_WRITE_FAILED",
+            format!("Erro ao salvar arquivo {label}: {detail}"),
+        ),
+        CompileFailure::UnsupportedLanguage(_) => failure(
+            ExecStatus::Internal,
+            "INTERNAL_ERROR",
+            failed.to_string(),
+        ),
     }
-    let safe_session = match enforce_execute(&state.pool, &headers, payload.notebook_id, "go").await
-    {
-        Ok(session) => session,
-        Err(denied) => return Json(denied),
+}
+
+async fn execute_native_block(
+    language: &NativeLanguage,
+    code: &str,
+    safe_session: &str,
+) -> CodeResponse {
+    info!("Compiling {}...", language.label);
+
+    let program = match compile_code(language.key, code, safe_session).await {
+        Ok(program) => program,
+        Err(failed) => return compile_failure_response(language.label, failed),
     };
+
+    let out = run_compiled(&program, None, RunLimits::default()).await;
+
+    let status: ExecStatus = out.verdict.into();
+    CodeResponse {
+        status,
+        error_code: status.default_error_code().map(|c| c.to_string()),
+        stdout: out.stdout,
+        stderr: out.stderr,
+    }
+}
+
+async fn handle_native_block(
+    language: &NativeLanguage,
+    state: Arc<AppState>,
+    addr: SocketAddr,
+    headers: HeaderMap,
+    payload: CodeRequest,
+) -> CodeResponse {
+    if !cfg!(unix) {
+        return unsupported_execution();
+    }
+
+    let safe_session =
+        match enforce_execute(&state.pool, &headers, payload.notebook_id, language.key).await {
+            Ok(session) => session,
+            Err(denied) => return denied,
+        };
 
     let _permit = match state.judge_semaphore.clone().acquire_owned().await {
         Ok(permit) => permit,
-        Err(_) => return Json(server_busy()),
+        Err(_) => return server_busy(),
     };
+
     let addr = addr.ip();
     let ip = headers
         .get("x-forwarded-for")
@@ -283,81 +363,23 @@ pub async fn verify_go_request(
         .unwrap_or("Unknown Agent")
         .to_string();
 
-    info!("New request from IP: {}", ip);
+    info!("New {} request from IP: {}", language.label, ip);
 
     if let Err(e) = register_log(&payload.code, &safe_session, &ip, &user_agent).await {
         error!("File log failure: {}", e);
     }
 
-    if let Err(msg) = verify_go_code(&payload.code) {
-        return Json(failure(
-            ExecStatus::SecurityRejected,
-            "SECURITY_REJECTED",
-            msg,
-        ));
-    }
+    execute_native_block(language, &payload.code, &safe_session).await
+}
 
-    let bin_name = if cfg!(windows) {
-        format!("app_{}.exe", safe_session)
-    } else {
-        format!("app_{}", safe_session)
-    };
-
-    let user_dir = format!("files/go/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
-
-    let file_path = Path::new(&user_dir).join("main.go");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
-
-    if let Err(e) = tokio::fs::write(&file_path, &payload.code).await {
-        return Json(failure(
-            ExecStatus::Internal,
-            "FILE_WRITE_FAILED",
-            e.to_string(),
-        ));
-    }
-
-    info!("Compiling Go...");
-
-    let go_path = std::env::var("GO_PATH").unwrap_or_else(|_| "go".to_string());
-
-    let compile_output = Command::new(go_path)
-        .current_dir(&user_dir)
-        .arg("build")
-        .arg("-o")
-        .arg(&bin_name)
-        .arg("main.go")
-        .output()
-        .await;
-
-    match compile_output {
-        Ok(out) if out.status.success() => {
-            let bin_path_str = bin_path.to_string_lossy().to_string();
-            let run = run_safe_bin(&bin_path_str, None, RunLimits::default()).await;
-            {
-                let status = ExecStatus::from_run_outcome(&run);
-                Json(CodeResponse {
-                    status,
-                    error_code: status.default_error_code().map(|c| c.to_string()),
-                    stdout: run.stdout,
-                    stderr: run.stderr,
-                })
-            }
-        }
-        Ok(out) => Json(failure(
-            ExecStatus::CompileError,
-            "COMPILE_ERROR",
-            format!(
-                "Erro de Compilação Go:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )),
-        Err(e) => Json(failure(
-            ExecStatus::Internal,
-            "COMPILER_INVOCATION_FAILED",
-            format!("Falha ao invocar compilador Go: {}", e),
-        )),
-    }
+#[utoipa::path(post, path = "/run/go", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
+pub async fn verify_go_request(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(payload): Json<CodeRequest>,
+) -> Json<CodeResponse> {
+    Json(handle_native_block(&GO, state, addr, headers, payload).await)
 }
 
 #[utoipa::path(post, path = "/run/cpp", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
@@ -367,142 +389,7 @@ pub async fn verify_cpp_request(
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
 ) -> Json<CodeResponse> {
-    if !cfg!(unix) {
-        return Json(unsupported_execution());
-    }
-    let safe_session =
-        match enforce_execute(&state.pool, &headers, payload.notebook_id, "cpp").await {
-            Ok(session) => session,
-            Err(denied) => return Json(denied),
-        };
-
-    let _permit = match state.judge_semaphore.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => return Json(server_busy()),
-    };
-    let addr = addr.ip();
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or(&addr.to_string())
-        .to_string();
-
-    let user_agent = headers
-        .get("user-agent")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("Unknown Agent")
-        .to_string();
-
-    info!("New C++ request from IP: {}", ip);
-
-    if let Err(e) = register_log(&payload.code, &safe_session, &ip, &user_agent).await {
-        error!("File log failure: {}", e);
-    }
-
-    if let Err(msg) = verify_cpp_code(&payload.code) {
-        return Json(failure(
-            ExecStatus::SecurityRejected,
-            "SECURITY_REJECTED",
-            format!("Erro ao salvar arquivo C++: {}", msg),
-        ));
-    }
-
-    let bin_name = if cfg!(windows) {
-        format!("app_{}.exe", safe_session)
-    } else {
-        format!("app_{}", safe_session)
-    };
-
-    let user_dir = format!("files/cpp/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
-
-    let file_path = Path::new(&user_dir).join("main.cpp");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
-
-    if let Err(e) = tokio::fs::write(&file_path, &payload.code).await {
-        return Json(failure(
-            ExecStatus::Internal,
-            "FILE_WRITE_FAILED",
-            format!("Erro ao salvar arquivo C++: {}", e),
-        ));
-    }
-
-    info!("Compiling C++...");
-
-    let cpp_path = std::env::var("CPP_PATH").unwrap_or_else(|_| "clang++".to_string());
-
-    let compile_future = Command::new("prlimit")
-        .current_dir(&user_dir)
-        .arg("--cpu=10")
-        .arg("--as=2147483648")
-        .arg("--")
-        .arg(&cpp_path)
-        .arg("-O2")
-        .arg("-Wall")
-        .arg("-std=c++20")
-        .arg("-ftemplate-depth=256")
-        .arg("-fconstexpr-steps=1000000")
-        .arg("-o")
-        .arg(&bin_name)
-        .arg("main.cpp")
-        .output();
-
-    match timeout(Duration::from_secs(12), compile_future).await {
-        Ok(Ok(out)) => {
-            if out.status.success() {
-                let bin_path_str = bin_path.to_string_lossy().to_string();
-                let run = run_safe_bin(&bin_path_str, None, RunLimits::default()).await;
-                {
-                    let status = ExecStatus::from_run_outcome(&run);
-                    Json(CodeResponse {
-                        status,
-                        error_code: status.default_error_code().map(|c| c.to_string()),
-                        stdout: run.stdout,
-                        stderr: run.stderr,
-                    })
-                }
-            } else {
-                let stderr_txt = String::from_utf8_lossy(&out.stderr).to_string();
-                let killed_by_signal = out.status.code().is_none();
-                let low = stderr_txt.to_lowercase();
-                let dos_markers = [
-                    "exceeded maximum depth",
-                    "recursive template instantiation",
-                    "template instantiation depth",
-                    "nested too deeply",
-                    "memory exhausted",
-                    "out of memory",
-                ];
-                let is_dos = killed_by_signal || dos_markers.iter().any(|m| low.contains(m));
-                if is_dos {
-                    Json(failure(
-                        ExecStatus::SecurityRejected,
-                        "COMPILATION_RESOURCE_LIMIT",
-                        "Segurança: compilação bloqueada por exceder os limites de recurso (possível bomba de compilação — template/include/macro).".into(),
-                    ))
-                } else {
-                    Json(failure(
-                        ExecStatus::CompileError,
-                        "COMPILE_ERROR",
-                        format!("Erro de Compilação C++:\n{}", stderr_txt),
-                    ))
-                }
-            }
-        }
-        Ok(Err(e)) => Json(failure(
-            ExecStatus::Internal,
-            "COMPILER_INVOCATION_FAILED",
-            format!("Falha ao invocar compilador C++: {}", e),
-        )),
-        Err(_) => {
-            tokio::fs::remove_file(&file_path).await.ok();
-            Json(failure(
-                ExecStatus::SecurityRejected,
-                "COMPILATION_TIMEOUT",
-                "Segurança: compilação bloqueada por exceder o tempo limite (possível bomba de compilação / negação de serviço).".into(),
-            ))
-        }
-    }
+    Json(handle_native_block(&CPP, state, addr, headers, payload).await)
 }
 
 #[utoipa::path(post, path = "/run/zig", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
@@ -512,107 +399,5 @@ pub async fn verify_zig_request(
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
 ) -> Json<CodeResponse> {
-    if !cfg!(unix) {
-        return Json(unsupported_execution());
-    }
-    let safe_session =
-        match enforce_execute(&state.pool, &headers, payload.notebook_id, "zig").await {
-            Ok(session) => session,
-            Err(denied) => return Json(denied),
-        };
-
-    let _permit = match state.judge_semaphore.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => return Json(server_busy()),
-    };
-    let addr = addr.ip();
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or(&addr.to_string())
-        .to_string();
-
-    let user_agent = headers
-        .get("user-agent")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("Unknown Agent")
-        .to_string();
-
-    info!("New Zig request from IP: {}", ip);
-
-    if let Err(e) = register_log(&payload.code, &safe_session, &ip, &user_agent).await {
-        error!("File log failure: {}", e);
-    }
-
-    if let Err(msg) = verify_zig_code(&payload.code) {
-        return Json(failure(
-            ExecStatus::SecurityRejected,
-            "SECURITY_REJECTED",
-            msg,
-        ));
-    }
-
-    let bin_name = if cfg!(windows) {
-        format!("app_{}.exe", safe_session)
-    } else {
-        format!("app_{}", safe_session)
-    };
-
-    let user_dir = format!("files/zig/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
-
-    let file_path = Path::new(&user_dir).join("main.zig");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
-
-    if let Err(e) = tokio::fs::write(&file_path, &payload.code).await {
-        return Json(failure(
-            ExecStatus::Internal,
-            "FILE_WRITE_FAILED",
-            format!("Erro ao salvar arquivo Zig: {}", e),
-        ));
-    }
-
-    info!("Compiling Zig...");
-
-    let zig_path = std::env::var("ZIG_PATH").unwrap_or_else(|_| "zig".to_string());
-
-    let compile_output = Command::new(zig_path)
-        .current_dir(&user_dir)
-        .arg("build-exe")
-        .arg("-O")
-        .arg("ReleaseSmall")
-        .arg("--name")
-        .arg(&bin_name)
-        .arg("main.zig")
-        .output()
-        .await;
-
-    match compile_output {
-        Ok(out) if out.status.success() => {
-            let bin_path_str = bin_path.to_string_lossy().to_string();
-            let run = run_safe_bin(&bin_path_str, None, RunLimits::default()).await;
-            {
-                let status = ExecStatus::from_run_outcome(&run);
-                Json(CodeResponse {
-                    status,
-                    error_code: status.default_error_code().map(|c| c.to_string()),
-                    stdout: run.stdout,
-                    stderr: run.stderr,
-                })
-            }
-        }
-        Ok(out) => Json(failure(
-            ExecStatus::CompileError,
-            "COMPILE_ERROR",
-            format!(
-                "Erro de Compilação Zig:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )),
-        Err(e) => Json(failure(
-            ExecStatus::Internal,
-            "COMPILER_INVOCATION_FAILED",
-            format!("Falha ao invocar compilador Zig: {}", e),
-        )),
-    }
+    Json(handle_native_block(&ZIG, state, addr, headers, payload).await)
 }
