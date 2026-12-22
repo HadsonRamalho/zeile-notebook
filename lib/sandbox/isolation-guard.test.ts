@@ -80,4 +80,10 @@ describe("isolamento do código executado no navegador", () => {
     expect(worker).toContain(`/sql.js@${version}/dist/sql-wasm.wasm`);
     expect(filesWith(/sql\.js\.org/)).toEqual([]);
   });
+
+  it("todo pacote do unpkg tem versão exata", () => {
+    const withoutVersion =
+      /unpkg\.com\/(?!(?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+\/)/;
+    expect(filesWith(withoutVersion)).toEqual([]);
+  });
 });
