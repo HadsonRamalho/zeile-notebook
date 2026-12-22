@@ -136,8 +136,10 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid, ticket:
     };
 
     let limit = state.evaluation_limit;
+    // On the heap: every wrapper around this future would copy it on the stack.
+    let evaluation = Box::pin(evaluate(&state, submission_id));
     settle(&state, submission_id, async {
-        tokio::time::timeout(limit, evaluate(&state, submission_id))
+        tokio::time::timeout(limit, evaluation)
             .await
             .unwrap_or_else(|_| {
                 warn!("judge: evaluation of {submission_id} exceeded {limit:?}");
