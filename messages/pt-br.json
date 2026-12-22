@@ -846,6 +846,35 @@
     "truncated": "Parte da saída foi descartada porque passou do limite.",
     "figure_alt": "Figura {number} gerada pelo código"
   },
+  "sql": {
+    "shared_database": "Banco compartilhado por este caderno",
+    "preparing": "Preparando o banco…",
+    "executing": "Executando…",
+    "no_results": "Comando executado, sem resultados para exibir.",
+    "failed": "Erro ao executar SQL",
+    "timed_out": "A consulta passou de {seconds} segundos e foi interrompida.",
+    "stopped": "Execução interrompida.",
+    "crashed": "O banco parou de responder.",
+    "unavailable": "Não foi possível carregar o banco. Verifique a conexão e tente novamente.",
+    "state_lost": "O banco em memória deste caderno foi reiniciado e as tabelas foram perdidas. Execute de novo os blocos que as criam.",
+    "truncated": "O resultado passou do limite e só a primeira parte aparece aqui."
+  },
+  "typst": {
+    "export_pdf": "Exportar como PDF",
+    "export_png": "Exportar como PNG",
+    "fullscreen": "Tela cheia",
+    "exit_fullscreen": "Sair da tela cheia",
+    "empty": "Digite um documento Typst para ver a prévia.",
+    "render_failed": "Erro ao renderizar Typst",
+    "pdf_failed": "Erro ao exportar PDF",
+    "png_failed": "Erro ao exportar PNG",
+    "compiling": "Compilando o documento…",
+    "timed_out": "A compilação passou de {seconds} segundos e foi interrompida.",
+    "stopped": "Compilação interrompida.",
+    "crashed": "O Typst parou de responder.",
+    "unavailable": "Não foi possível carregar o Typst. Verifique a conexão e tente novamente.",
+    "too_large": "O documento é grande demais para a prévia. Exporte como PDF para ver o resultado."
+  },
   "free_drawing": {
     "focus_mode": "Modo foco",
     "exit_focus_mode": "Sair do modo foco",

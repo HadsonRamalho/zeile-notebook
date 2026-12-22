@@ -59,4 +59,25 @@ describe("isolamento do código executado no navegador", () => {
       "lib/sandbox/python-frame.ts",
     ]);
   });
+
+  it("só os workers carregam o SQL e o Typst", () => {
+    expect(
+      filesWith(/^import (?!type\b).*"sql\.js"|import\("sql\.js/m),
+    ).toEqual(["lib/sandbox/sql-worker.ts"]);
+    expect(filesWith(/@myriaddreamin\/typst/)).toEqual([
+      "lib/sandbox/typst-worker.ts",
+    ]);
+  });
+
+  it("o motor SQL é da versão instalada", () => {
+    const { version } = JSON.parse(
+      readFileSync(join(ROOT, "node_modules/sql.js/package.json"), "utf8"),
+    ) as { version: string };
+    const worker = readFileSync(
+      join(ROOT, "lib/sandbox/sql-worker.ts"),
+      "utf8",
+    );
+    expect(worker).toContain(`/sql.js@${version}/dist/sql-wasm.wasm`);
+    expect(filesWith(/sql\.js\.org/)).toEqual([]);
+  });
 });
