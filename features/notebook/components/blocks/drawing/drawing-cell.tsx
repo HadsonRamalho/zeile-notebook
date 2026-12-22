@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   readSceneElements,
   sceneSignature,
+  withoutEmbeddedPages,
 } from "@/features/notebook/lib/drawing-scene";
 import { cn } from "@/lib/utils";
 import type { DrawingElement } from "@/types/block-types";
@@ -38,6 +39,15 @@ const ExcalidrawCanvas = dynamic(
           theme={theme}
           viewModeEnabled={viewModeEnabled}
           onChange={(els: unknown) => onChange(els as DrawingElement[])}
+          validateEmbeddable={false}
+          onPaste={(data) => {
+            if (!data.elements) return true;
+            const allowed = withoutEmbeddedPages(data.elements);
+            const nothingLeft =
+              allowed.length === 0 && data.elements.length > 0;
+            data.elements = allowed;
+            return !nothingLeft;
+          }}
           UIOptions={{
             canvasActions: {
               changeViewBackgroundColor: false,
@@ -121,7 +131,12 @@ export function DrawingCell({
   }, [resolvedTheme]);
 
   const onChange = useCallback(
-    (elements: readonly DrawingElement[]) => {
+    (received: readonly DrawingElement[]) => {
+      const elements = withoutEmbeddedPages(received);
+      // Files and library items dropped on the canvas skip the filters above.
+      if (elements.length !== received.length) {
+        apiRef.current?.updateScene({ elements });
+      }
       if (!canWrite) return;
       const sig = sceneSignature(elements);
       // No real content change (or echo of what we just applied).
