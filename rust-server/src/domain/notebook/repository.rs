@@ -261,12 +261,13 @@ pub async fn find_blocks_by_notebook_id(
     }
 }
 
+/// `None` leaves the visibility as it is in the database.
 pub async fn sync_notebook_content(
     conn: &mut AsyncPgConnection,
     nb_id: Uuid,
     new_title: String,
     new_blocks: Vec<NewBlock>,
-    set_is_public: bool,
+    set_is_public: Option<bool>,
 ) -> Result<(), String> {
     use crate::schema::notebooks::dsl::*;
 
@@ -277,7 +278,7 @@ pub async fn sync_notebook_content(
                     .set((
                         title.eq(new_title),
                         updated_at.eq(chrono::Utc::now()),
-                        is_public.eq(set_is_public),
+                        set_is_public.map(|value| is_public.eq(value)),
                     ))
                     .execute(conn)
                     .await?;
