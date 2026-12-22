@@ -217,7 +217,7 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
     .await
     {
         Ok(path) => path,
-        Err(msg) => {
+        Err(failure) => {
             repository::finalize_submission(
                 &mut conn,
                 submission_id,
@@ -225,7 +225,7 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
                 0,
                 0,
                 0,
-                truncate(&msg, STDERR_SNIPPET_LIMIT).as_deref(),
+                truncate(&failure.to_string(), STDERR_SNIPPET_LIMIT).as_deref(),
             )
             .await
             .ok();
