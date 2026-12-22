@@ -14,7 +14,7 @@ sobrepõem em um ponto — a linha divisória:
 |---|---|---|
 | `types/` | é o contrato **gerado** (`lib/api/generated/`) ou tipo usado por 2+ features | é tipo de UI só daquela feature |
 | `domain/` | a lógica pura serve 2+ features — `permissions/engine.ts` é o caso claro (permissão é transversal) | serve uma só — `drawing-scene.ts` e `free-drawing/engine.ts` pertencem a `features/notebook/` |
-| `stores/` | store de runtime compartilhado (`pyodideStore`, `sqlDbStore`, `typstStore`) — cache de módulo WASM, não estado de feature | — |
+| `stores/` | store de runtime compartilhado (`sqlDbStore`, `typstStore`) — cache de módulo WASM, não estado de feature | — |
 | `context/` | auth e tema | contexto de domínio de uma feature vai para dentro dela (`notebook-context` está em `features/notebook/`) |
 | `hooks/` | hook de plataforma (`use-online-status`, `use-is-touch-device`, `use-install-prompt`) | hook de domínio (`use-automerge-sync`, `use-presence`, `use-comments`) vai para a feature |
 
