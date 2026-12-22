@@ -143,21 +143,24 @@ test("a saída do Python alimenta um gráfico", async ({
   await expect(drawing).toContainText("Fev · vendas: 19");
 });
 
-test("os exemplos de Python da documentação funcionam juntos", async ({
-  page,
-}) => {
+test("os blocos Python da documentação funcionam juntos", async ({ page }) => {
   await page.goto("/pt-br/docs");
-  const example = (code: RegExp) =>
-    page
-      .locator("div.shadow-2xl")
-      .filter({ has: page.locator(".cm-content", { hasText: code }) });
-  const define = example(/^def ola\(\)/);
-  const use = example(/^ola\(\)$/);
+  const examples = page
+    .locator("div.shadow-2xl")
+    .filter({ has: page.locator('.cm-content[data-language="python"]') });
+  await expect(examples).toHaveCount(2);
 
-  await define.getByRole("button", { name: "Executar" }).click();
-  await expect(define).toContainText("Sucesso");
-  await use.getByRole("button", { name: "Executar" }).click();
-  await expect(use.locator("pre")).toHaveText(
+  const write = async (index: number, code: string) => {
+    await examples.nth(index).locator(".cm-content").click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.insertText(code);
+    await examples.nth(index).getByRole("button", { name: "Executar" }).click();
+  };
+
+  await write(0, 'def ola(): print("Olá! Essa mensagem veio de outro bloco")');
+  await expect(examples.nth(0)).toContainText("Sucesso");
+  await write(1, "ola()");
+  await expect(examples.nth(1).locator("pre")).toHaveText(
     "Olá! Essa mensagem veio de outro bloco\n",
   );
 });
