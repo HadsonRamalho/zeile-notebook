@@ -82,7 +82,7 @@ tabela; os `.env.example` são o template a copiar.
 |---|---|---|---|
 | `BIND_ADDR` | pública | não (default loopback) | endereço de bind do servidor — o shell desktop passa loopback explícito; `0.0.0.0` só no perfil LAN |
 | `ZEILE_PG_DATA` | pública | sim no desktop | diretório de dados do Postgres embarcado — sem ela, cai em `temp_dir()` (perigoso: dado apagado em qualquer limpeza de temp) |
-| `ZEILE_SHELL_TOKEN` | secreta | sim no desktop | token de sessão para `POST /internal/shutdown`, gerado pelo shell no boot; sem ela a rota responde 404 |
+| `ZEILE_SHELL_TOKEN` | secreta | sim no desktop | segredo de sessão gerado pelo shell no boot, um para o backend e outro para o Next: com ele cada processo prova sua identidade em `GET /internal/identity` (backend) e `GET /api/internal/identity` (Next), e o backend autoriza `POST /internal/shutdown`; sem ela essas rotas respondem 404 |
 
 ## Mudou X ⇒ verifique Y
 
