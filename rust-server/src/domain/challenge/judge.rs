@@ -133,7 +133,9 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
         return;
     }
 
-    settle(&state, submission_id, evaluate(&state, submission_id)).await;
+    // On the heap: every wrapper around this future would copy it on the stack.
+    let evaluation = Box::pin(evaluate(&state, submission_id));
+    settle(&state, submission_id, evaluation).await;
 }
 
 /// Stores whatever the evaluation produced. A panic inside it becomes an error
