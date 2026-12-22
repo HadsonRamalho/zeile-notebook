@@ -14,9 +14,6 @@ import {
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import rehypeSlug from "rehype-slug";
-import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
   Tabs,
@@ -33,6 +30,7 @@ import { LeaderboardTable } from "@/features/notebook/components/blocks/challeng
 import { SolveEditor } from "@/features/notebook/components/blocks/challenge/solve-editor";
 import { SubmissionResults } from "@/features/notebook/components/blocks/challenge/submission-results";
 import { VerdictBadge } from "@/features/notebook/components/blocks/challenge/verdict-badge";
+import { UserMarkdown } from "@/features/notebook/components/markdown/user-markdown";
 import {
   getLeaderboard,
   getSubmission,
@@ -255,9 +253,7 @@ export function ChallengeSolve({
 
         <TabsContent value="statement" className="space-y-4">
           <div className="prose prose-sm dark:prose-invert max-w-none prose-pre:bg-muted prose-code:rounded prose-code:bg-muted prose-code:px-1.5 prose-code:py-0.5 prose-code:font-mono prose-code:text-sm prose-code:before:content-none prose-code:after:content-none">
-            <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSlug]}>
-              {challenge.statementMd}
-            </Markdown>
+            <UserMarkdown>{challenge.statementMd}</UserMarkdown>
           </div>
           {detail.sampleTests.length > 0 && (
             <div className="space-y-2">
