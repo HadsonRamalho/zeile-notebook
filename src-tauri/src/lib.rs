@@ -1,20 +1,24 @@
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-const FRONTEND_PORT: u16 = 3000;
-const BACKEND_PORT: u16 = 3099;
+mod local_peer;
+mod notice;
+
+use local_peer::{BACKEND_PORT, FRONTEND_PORT, Notice, Peer, Startup, Stop};
+
 const LOOPBACK: &str = "127.0.0.1";
 
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-const POLL_STEP: Duration = Duration::from_millis(100);
+const STARTUP_BUDGET: Duration = Duration::from_secs(30);
+
+const NOTICE_SCHEME: &str = "zeile-notice";
+static NOTICE_PAGE: OnceLock<String> = OnceLock::new();
 
 #[derive(Default)]
 struct Procs {
@@ -23,7 +27,7 @@ struct Procs {
 }
 
 struct Shell {
-    token: String,
+    backend: Peer,
     procs: Mutex<Procs>,
     stopping: AtomicBool,
 }
@@ -237,7 +241,7 @@ fn extract_frontend(app: &tauri::AppHandle, resource_dir: &Path) -> Option<PathB
     Some(dest)
 }
 
-fn spawn_frontend(app: &tauri::AppHandle, resource_dir: &Path) -> Option<Child> {
+fn spawn_frontend(app: &tauri::AppHandle, resource_dir: &Path, token: &str) -> Option<Child> {
     let node = resource_dir.join(format!("resources/{NODE_NAME}"));
     let dir = extract_frontend(app, resource_dir)?;
     let server = dir.join("server.js");
@@ -248,7 +252,8 @@ fn spawn_frontend(app: &tauri::AppHandle, resource_dir: &Path) -> Option<Child> 
     cmd.arg(&server)
         .current_dir(&dir)
         .env("PORT", FRONTEND_PORT.to_string())
-        .env("HOSTNAME", LOOPBACK);
+        .env("HOSTNAME", LOOPBACK)
+        .env("ZEILE_SHELL_TOKEN", token);
 
     match cmd.spawn() {
         Ok(child) => {
@@ -265,56 +270,39 @@ fn spawn_frontend(app: &tauri::AppHandle, resource_dir: &Path) -> Option<Child> 
     }
 }
 
-fn http_status(port: u16, request: &str) -> Option<u16> {
-    let addr = SocketAddr::new(LOOPBACK.parse().ok()?, port);
-    let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).ok()?;
+fn is_running(child: &mut Option<Child>) -> bool {
+    child
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+}
 
-    stream.set_read_timeout(Some(PROBE_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(PROBE_TIMEOUT)).ok()?;
-    stream.write_all(request.as_bytes()).ok()?;
-
-    let mut buffer = [0u8; 64];
-    let mut lidos = 0;
-
-    while lidos < 13 {
-        match stream.read(&mut buffer[lidos..]) {
-            Ok(0) => break,
-            Ok(n) => lidos += n,
-            Err(_) => break,
+fn confirm_services(backend: &Peer, frontend: &Peer, procs: &mut Procs) -> Option<Notice> {
+    let backend_state =
+        local_peer::await_peer(backend, STARTUP_BUDGET, || is_running(&mut procs.backend));
+    match backend_state {
+        Startup::Confirmed => log::info!("backend local confirmado em :{BACKEND_PORT}"),
+        Startup::Unverified => {
+            log::error!("quem responde em :{BACKEND_PORT} não é o backend deste shell");
+            return Some(Notice::PortInUse(BACKEND_PORT));
         }
+        Startup::Unavailable => log::warn!("backend local indisponível em :{BACKEND_PORT}"),
     }
 
-    std::str::from_utf8(&buffer[..lidos])
-        .ok()?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
-}
+    // In development the frontend comes from `pnpm dev`, which the shell did not start and
+    // which therefore holds no secret.
+    let frontend_state = if cfg!(debug_assertions) {
+        if !wait_for_port(FRONTEND_PORT, STARTUP_BUDGET) {
+            log::warn!("frontend em :{FRONTEND_PORT} não respondeu a tempo");
+        }
+        Startup::Confirmed
+    } else {
+        local_peer::await_peer(frontend, STARTUP_BUDGET, || is_running(&mut procs.frontend))
+    };
+    if frontend_state != Startup::Confirmed {
+        log::error!("frontend em :{FRONTEND_PORT} não confirmado ({frontend_state:?})");
+    }
 
-fn request_backend_shutdown(token: &str) -> Option<u16> {
-    http_status(
-        BACKEND_PORT,
-        &format!(
-            "POST /internal/shutdown HTTP/1.1\r\n\
-             Host: {LOOPBACK}:{BACKEND_PORT}\r\n\
-             x-zeile-shell-token: {token}\r\n\
-             Content-Length: 0\r\n\
-             Connection: close\r\n\r\n"
-        ),
-    )
-}
-
-fn backend_ready() -> bool {
-    http_status(
-        BACKEND_PORT,
-        &format!(
-            "GET /health/ready HTTP/1.1\r\n\
-             Host: {LOOPBACK}:{BACKEND_PORT}\r\n\
-             Connection: close\r\n\r\n"
-        ),
-    )
-    .is_some()
+    local_peer::blocking_notice(backend_state, frontend_state)
 }
 
 fn stop_backend(shell: &Shell) {
@@ -323,46 +311,18 @@ fn stop_backend(shell: &Shell) {
         Err(poisoned) => poisoned.into_inner(),
     };
 
-    let prazo = Instant::now() + SHUTDOWN_BUDGET;
-
-    if let Some(backend) = procs.backend.as_mut() {
-        match request_backend_shutdown(&shell.token) {
-            Some(status) if (200..300).contains(&status) => {
-                log::info!("shutdown pedido ao backend (HTTP {status})");
-            }
-            Some(status) => {
-                log::warn!("backend recusou o shutdown (HTTP {status}); seguindo para o kill");
-            }
-            None => {
-                log::warn!("backend não respondeu ao pedido de shutdown; seguindo para o kill");
-            }
-        }
-
-        while Instant::now() < prazo {
-            match backend.try_wait() {
-                Ok(Some(status)) => {
-                    log::info!("backend encerrou sozinho ({status})");
-                    procs.backend = None;
-                    break;
-                }
-                Ok(None) => {
-                    if backend_ready() {
-                        log::debug!("backend ainda atende /health/ready");
-                    }
-                    std::thread::sleep(POLL_STEP);
-                }
-                Err(e) => {
-                    log::warn!("não foi possível checar o backend: {e}");
-                    break;
-                }
-            }
-        }
-    }
-
     if let Some(mut backend) = procs.backend.take() {
-        log::warn!("backend não encerrou em {SHUTDOWN_BUDGET:?}; matando o processo");
-        let _ = backend.kill();
-        let _ = backend.wait();
+        let outcome = local_peer::stop_backend(&shell.backend, SHUTDOWN_BUDGET, || {
+            matches!(backend.try_wait(), Ok(Some(_)))
+        });
+
+        if outcome == Stop::Exited {
+            log::info!("backend encerrou sozinho");
+        } else {
+            log::warn!("backend não encerrou a pedido ({outcome:?}); matando o processo");
+            let _ = backend.kill();
+            let _ = backend.wait();
+        }
     }
 
     if let Some(mut frontend) = procs.frontend.take() {
@@ -394,6 +354,15 @@ fn kill_children(handle: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol(NOTICE_SCHEME, |_ctx, _request| {
+            let page = NOTICE_PAGE.get().cloned().unwrap_or_default();
+            let mut response = tauri::http::Response::new(page.into_bytes());
+            response.headers_mut().insert(
+                tauri::http::header::CONTENT_TYPE,
+                tauri::http::HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            response
+        })
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -405,27 +374,36 @@ pub fn run() {
 
             let resource_dir = app.path().resource_dir().unwrap_or_default();
 
-            let token = uuid::Uuid::new_v4().to_string();
+            let backend_token = uuid::Uuid::new_v4().to_string();
+            let frontend_token = uuid::Uuid::new_v4().to_string();
 
-            let backend = spawn_backend(app.handle(), &resource_dir, &token);
-            let frontend = if cfg!(debug_assertions) {
-                None
-            } else {
-                spawn_frontend(app.handle(), &resource_dir)
+            let mut procs = Procs {
+                backend: spawn_backend(app.handle(), &resource_dir, &backend_token),
+                frontend: if cfg!(debug_assertions) {
+                    None
+                } else {
+                    spawn_frontend(app.handle(), &resource_dir, &frontend_token)
+                },
             };
 
+            let backend = Peer::backend(BACKEND_PORT, &backend_token);
+            let frontend = Peer::frontend(FRONTEND_PORT, &frontend_token);
+            let blocked_by = confirm_services(&backend, &frontend, &mut procs);
+
             app.manage(Shell {
-                token,
-                procs: Mutex::new(Procs { backend, frontend }),
+                backend,
+                procs: Mutex::new(procs),
                 stopping: AtomicBool::new(false),
             });
 
-            if !wait_for_port(FRONTEND_PORT, Duration::from_secs(30)) {
-                log::warn!("frontend em :{FRONTEND_PORT} não respondeu a tempo");
-            }
-
-            let url = format!("http://{LOOPBACK}:{FRONTEND_PORT}");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            let url = match blocked_by {
+                Some(reason) => {
+                    let _ = NOTICE_PAGE.set(notice::page(reason));
+                    WebviewUrl::CustomProtocol(format!("{NOTICE_SCHEME}://localhost/").parse()?)
+                }
+                None => WebviewUrl::External(format!("http://{LOOPBACK}:{FRONTEND_PORT}").parse()?),
+            };
+            WebviewWindowBuilder::new(app, "main", url)
                 .title("Zeile Notebook")
                 .inner_size(1400.0, 900.0)
                 .resizable(true)

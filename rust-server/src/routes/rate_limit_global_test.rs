@@ -27,7 +27,12 @@ fn anonymous(path: &str, peer: &str) -> Request<Body> {
 
 #[test]
 fn service_health_is_not_counted_against_the_quota() {
-    for exempt in ["/health/live", "/health/ready", "/internal/shutdown"] {
+    for exempt in [
+        "/health/live",
+        "/health/ready",
+        "/internal/identity",
+        "/internal/shutdown",
+    ] {
         assert!(
             exempt_path(exempt),
             "{exempt} should be exempt from the quota"
