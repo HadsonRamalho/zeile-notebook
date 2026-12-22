@@ -918,6 +918,9 @@
     "block_content": "# Notas\nComece a editar...",
     "clone_title": "Cópia de \"{title}\""
   },
+  "markdown_image": {
+    "load_from": "Carregar imagem de {host}"
+  },
   "open_file": {
     "error_message": "Não foi possível abrir esse arquivo.",
     "back_to_notebooks": "Ir para meus cadernos",

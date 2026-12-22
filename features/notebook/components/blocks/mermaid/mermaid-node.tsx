@@ -3,20 +3,13 @@
 import { Handle, type NodeProps, Position, useReactFlow } from "@xyflow/react";
 import { Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type {
-  MermaidNode as MermaidNodeModel,
-  MermaidShape,
+import {
+  MERMAID_SHAPES,
+  type MermaidNode as MermaidNodeModel,
+  type MermaidShape,
 } from "@/features/notebook/lib/mermaid-graph";
 import { cn } from "@/lib/utils";
 import { useMermaidCanEdit } from "./mermaid-context";
-
-const SHAPES: MermaidShape[] = [
-  "rect",
-  "round",
-  "stadium",
-  "circle",
-  "diamond",
-];
 
 const SHAPE_LABEL: Record<MermaidShape, string> = {
   rect: "▭",
@@ -76,8 +69,8 @@ export function MermaidNode({
   };
 
   const cycleShape = () => {
-    const currentIndex = SHAPES.indexOf(data.shape);
-    const next = SHAPES[(currentIndex + 1) % SHAPES.length];
+    const currentIndex = MERMAID_SHAPES.indexOf(data.shape);
+    const next = MERMAID_SHAPES[(currentIndex + 1) % MERMAID_SHAPES.length];
     updateNodeData(id, { shape: next });
   };
 
