@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Block } from "../types/block-types";
-import { serveSqlEngine, serveTypst } from "./support/cdn";
+import { serveTypst } from "./support/cdn";
 import { blockOf, expect, test, writeBlock } from "./support/test";
 
 // A page that stops responding must not hold the other tests for long.
@@ -28,10 +28,8 @@ function status(page: Page, block: Block) {
 
 test("consulta sem fim é interrompida e o SQL volta a funcionar", async ({
   page,
-  network,
   openNotebook,
 }) => {
-  serveSqlEngine(network);
   await page.clock.install();
   const define = sql("define", "create table t (a); select 1 as pronto");
   const endless = sql("endless", ENDLESS_QUERY);
@@ -52,12 +50,7 @@ test("consulta sem fim é interrompida e o SQL volta a funcionar", async ({
   await expect(blockOf(page, next).locator("td")).toHaveText(["0"]);
 });
 
-test("botão de parar interrompe a consulta", async ({
-  page,
-  network,
-  openNotebook,
-}) => {
-  serveSqlEngine(network);
+test("botão de parar interrompe a consulta", async ({ page, openNotebook }) => {
   const endless = sql("endless", ENDLESS_QUERY);
   await openNotebook(endless);
 
@@ -72,10 +65,8 @@ test("botão de parar interrompe a consulta", async ({
 
 test("consulta sem fim que devolve linhas termina no limite", async ({
   page,
-  network,
   openNotebook,
 }) => {
-  serveSqlEngine(network);
   const endless = sql(
     "endless",
     "with recursive n(i) as (select 1 union all select i + 1 from n) select i from n",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import JSZip from "jszip";
+import { PYODIDE_INTEGRITY } from "../lib/sandbox/python-protocol";
 import type { Block } from "../types/block-types";
 import { PYODIDE_URL, pyodideFile, servePyodide } from "./support/cdn";
 import type { ExternalNetwork } from "./support/network";
@@ -45,10 +46,18 @@ async function serveSamplePackage(network: ExternalNetwork) {
     unvendored_tests: false,
   };
 
+  const lockFile = JSON.stringify(lock);
   network.serve(`${PYODIDE_URL}pyodide-lock.json`, async () => ({
     contentType: "application/json",
-    body: JSON.stringify(lock),
+    body: lockFile,
   }));
+  // The app only accepts the original file, so its hash changes along.
+  const { "pyodide-lock.json": original } =
+    Object.fromEntries(PYODIDE_INTEGRITY);
+  await network.rewriteScripts(
+    original ?? "",
+    `sha384-${createHash("sha384").update(lockFile).digest("base64")}`,
+  );
   network.serve(`${PYODIDE_URL}sample-1.0-py3-none-any.whl`, async () => ({
     contentType: "application/zip",
     body,

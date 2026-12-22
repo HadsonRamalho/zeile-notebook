@@ -1,6 +1,5 @@
 import type { Page } from "@playwright/test";
 import type { Block } from "../types/block-types";
-import { serveSqlEngine } from "./support/cdn";
 import { LiveNotebook } from "./support/live-notebook";
 import { blockOf, expect, test } from "./support/test";
 
@@ -11,8 +10,6 @@ function sql(id: string, content: string): Block {
 function run(page: Page, block: Block) {
   return blockOf(page, block).getByRole("button", { name: "Executar" }).click();
 }
-
-test.beforeEach(({ network }) => serveSqlEngine(network));
 
 test("blocos SQL do mesmo caderno compartilham o banco", async ({
   page,

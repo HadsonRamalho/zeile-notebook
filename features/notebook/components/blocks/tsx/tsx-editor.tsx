@@ -9,18 +9,14 @@ import {
   SandpackProvider,
 } from "@codesandbox/sandpack-react";
 import { Maximize2, Minimize2 } from "lucide-react";
-import Script from "next/script";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { runTsxInSandbox } from "@/lib/sandbox/tsx-sandbox";
+import { loadTsxRuntime, runTsxInSandbox } from "@/lib/sandbox/tsx-sandbox";
 import { cn } from "@/lib/utils";
 import type { Block, TsMode } from "@/types/block-types";
 import { EditorHeader } from "../default/editor-header";
 import { SandpackManager } from "./sandpack-manager";
-
-// Babel 8 writes JSX in a form that the preview cannot load.
-const BABEL_URL = "https://unpkg.com/@babel/standalone@7.29.21/babel.min.js";
 
 interface TsxEditorProps {
   pageFiles: Record<string, string>;
@@ -28,12 +24,6 @@ interface TsxEditorProps {
   pageBlocks: Block[];
   setBlocksAction: (blocks: Block[]) => void;
   onCodeChange: (newContent: string) => void;
-}
-
-interface BabelWindow extends Window {
-  Babel?: unknown;
-  define?: unknown;
-  require?: unknown;
 }
 
 interface RenderPreviewProps {
@@ -78,44 +68,12 @@ export function TsxEditor({
   const [babelReady, setBabelReady] = useState(false);
   const { theme } = useTheme();
 
-  const loadBabel = () => {
-    if ((window as BabelWindow).Babel) {
-      setBabelReady(true);
-      return;
-    }
-
-    const global = window as BabelWindow;
-    const amdDefine = global.define;
-    const amdRequire = global.require;
-
-    global.define = undefined;
-    global.require = undefined;
-
-    const script = document.createElement("script");
-    script.src = BABEL_URL;
-    script.async = true;
-
-    script.onload = () => {
-      global.define = amdDefine;
-      global.require = amdRequire;
-
-      setBabelReady(true);
-    };
-
-    script.onerror = (e) => {
-      global.define = amdDefine;
-      global.require = amdRequire;
-      console.error("Falha ao carregar o Babel.", e);
-    };
-
-    document.body.appendChild(script);
-  };
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: loadBabel só precisa reagir a babelReady/mode; a função é idempotente e não muda de identidade de forma relevante
   useEffect(() => {
-    if (!babelReady && mode === "simple") {
-      loadBabel();
-    }
+    if (babelReady || mode !== "simple") return;
+    loadTsxRuntime().then((result) => {
+      if (result.isOk()) setBabelReady(true);
+      else console.error("Falha ao carregar o Babel ou o React.", result.error);
+    });
   }, [babelReady, mode]);
 
   const editorOptions: SandpackInternalOptions = {
@@ -145,11 +103,6 @@ export function TsxEditor({
         fullscreen && "fixed inset-0 z-fullscreen rounded-none mb-0 mt-0",
       )}
     >
-      <Script
-        src={BABEL_URL}
-        strategy="lazyOnload"
-        onLoad={() => setBabelReady(true)}
-      />
       <SandpackProvider
         key={mode}
         {...(theme === "dark" ? { theme: "dark" as const } : {})}
