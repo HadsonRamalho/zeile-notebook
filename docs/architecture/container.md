@@ -41,7 +41,7 @@ visível, e com 12 CPUs os blocos Rust passam do 1 GiB que cada execução pode 
 `ZEILE_CPU_LIMIT` não resolve, porque limita o tempo de CPU e não quantas CPUs o processo enxerga.
 
 `init: true` põe no container um processo que recolhe os filhos encerrados do `bwrap`, para que eles
-não contem no limite de processos.
+não contem no limite de processos. Sem ele, o próprio `container-test` deixa dezenas acumulados.
 
 ## O que o host precisa ter
 
