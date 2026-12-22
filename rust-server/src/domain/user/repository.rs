@@ -514,7 +514,7 @@ mod refresh_token_tests_with_database {
     use diesel_async::AsyncConnection;
 
     async fn connection() -> Option<AsyncPgConnection> {
-        let url = std::env::var("TEST_MIGRATION_DATABASE_URL").ok()?;
+        let url = crate::test_toolchain::database_url()?;
         crate::db_migrations::ensure_test_database_migrated(&url);
 
         AsyncPgConnection::establish(&url).await.ok()
@@ -538,7 +538,6 @@ mod refresh_token_tests_with_database {
     #[tokio::test]
     async fn issue_finds_the_token_by_its_secret() {
         let Some(mut conn) = connection().await else {
-            eprintln!("TEST_MIGRATION_DATABASE_URL missing; test skipped");
             return;
         };
 
