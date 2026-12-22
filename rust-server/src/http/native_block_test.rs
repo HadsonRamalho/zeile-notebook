@@ -1,4 +1,6 @@
 use super::*;
+use crate::executor::toolchain::{configured, locate};
+use crate::test_toolchain::{self, ready};
 
 const HELLO_GO: &str =
     "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hello block\") }\n";
@@ -18,28 +20,6 @@ int main() {
 const HELLO_ZIG: &str = "const std = @import(\"std\");\npub fn main() void { const o = std.fs.File.stdout(); _ = o.write(\"hello block\\n\") catch {}; }\n";
 
 const TEMPLATE_RECURSION: &str = "template<int N> struct S { static constexpr int v = S<N + 1>::v; };\nint main() { return S<0>::v; }\n";
-
-fn ready(tools: &[&str]) -> bool {
-    crate::executor::isolation_test::ready(tools)
-}
-
-/// The language tests target the Zig version of the server image.
-fn ready_for_zig_hello() -> bool {
-    let supported = std::process::Command::new("zig")
-        .arg("version")
-        .output()
-        .is_ok_and(|o| o.stdout.starts_with(b"0.15"));
-
-    if !supported {
-        assert!(
-            !crate::executor::isolation_test::toolchains_required(),
-            "zig 0.15.x is required"
-        );
-        eprintln!("zig 0.15.x missing; test skipped");
-    }
-
-    supported && ready(&["zig"])
-}
 
 async fn run(language: &NativeLanguage, code: &str) -> CodeResponse {
     let session = sanitize_session(&format!("test_block_{}", Uuid::new_v4()));
@@ -65,21 +45,21 @@ fn assert_hello(response: &CodeResponse) {
 
 #[tokio::test]
 async fn a_go_block_compiles_and_runs() {
-    if ready(&["go"]) {
+    if ready(test_toolchain::GO) {
         assert_hello(&run(&GO, HELLO_GO).await);
     }
 }
 
 #[tokio::test]
 async fn a_cpp_block_with_common_headers_compiles_and_runs() {
-    if ready(&["clang++"]) {
+    if ready(test_toolchain::CPP) {
         assert_hello(&run(&CPP, HELLO_CPP).await);
     }
 }
 
 #[tokio::test]
 async fn a_zig_block_compiles_and_runs() {
-    if ready_for_zig_hello() {
+    if ready(test_toolchain::ZIG) {
         assert_hello(&run(&ZIG, HELLO_ZIG).await);
     }
 }
@@ -88,7 +68,9 @@ async fn a_zig_block_compiles_and_runs() {
 /// environment even when the installed version is not the one of the image.
 #[tokio::test]
 async fn any_zig_version_compiles_and_runs_in_the_isolated_environment() {
-    if !ready(&["zig"]) {
+    let zig = locate(&configured("ZIG_PATH", "zig"));
+
+    if !ready(test_toolchain::SANDBOX) || !std::path::Path::new(&zig).is_file() {
         return;
     }
 
@@ -101,7 +83,7 @@ async fn any_zig_version_compiles_and_runs_in_the_isolated_environment() {
 
 #[tokio::test]
 async fn a_cpp_include_directive_with_spaces_is_accepted() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -112,7 +94,7 @@ async fn a_cpp_include_directive_with_spaces_is_accepted() {
 
 #[tokio::test]
 async fn a_program_that_fails_keeps_the_runtime_error_code() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -123,27 +105,27 @@ async fn a_program_that_fails_keeps_the_runtime_error_code() {
 
 #[tokio::test]
 async fn a_syntax_error_keeps_the_compile_error_code_and_the_diagnostics() {
-    for (language, tool, code, expected) in [
+    for (language, tools, code, expected) in [
         (
             &GO,
-            "go",
+            test_toolchain::GO,
             "package main\n\nfunc main() { missing() }\n",
             "Erro de Compilação Go:\n",
         ),
         (
             &CPP,
-            "clang++",
+            test_toolchain::CPP,
             "int main() { missing(); }\n",
             "Erro de Compilação C++:\n",
         ),
         (
             &ZIG,
-            "zig",
+            test_toolchain::ZIG,
             "pub fn main() void { missing(); }\n",
             "Erro de Compilação Zig:\n",
         ),
     ] {
-        if !ready(&[tool]) {
+        if !ready(tools) {
             continue;
         }
 
@@ -173,7 +155,7 @@ async fn forbidden_code_keeps_the_security_code() {
 
 #[tokio::test]
 async fn a_call_built_by_a_macro_is_rejected() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -189,7 +171,7 @@ async fn a_call_built_by_a_macro_is_rejected() {
 
 #[tokio::test]
 async fn a_source_that_includes_itself_is_still_verified() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -207,7 +189,7 @@ async fn a_source_that_includes_itself_is_still_verified() {
 
 #[tokio::test]
 async fn a_file_outside_the_workspace_is_not_readable_by_the_compiler() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -232,7 +214,7 @@ async fn a_file_outside_the_workspace_is_not_readable_by_the_compiler() {
 
 #[tokio::test]
 async fn deep_template_recursion_keeps_the_resource_limit_code() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 
@@ -247,7 +229,7 @@ async fn deep_template_recursion_keeps_the_resource_limit_code() {
 
 #[tokio::test]
 async fn simultaneous_runs_of_one_session_do_not_mix() {
-    if !ready(&["clang++"]) {
+    if !ready(test_toolchain::CPP) {
         return;
     }
 

@@ -5,7 +5,7 @@ use utoipa::ToSchema;
 
 use crate::executor::failure::CompileFailure;
 use crate::executor::sandbox::{CompileSandbox, CompilerOutput};
-use crate::executor::toolchain::{go_root, locate, locate_real};
+use crate::executor::toolchain::{configured, go_root, locate, locate_real};
 use crate::executor::workspace::{CompiledProgram, Workspace};
 use crate::file::{RunLimits, RunOutcome, run_safe_bin, setup_user_env};
 use crate::sec::ast::rust::verify_rust_ast;
@@ -17,7 +17,7 @@ use crate::sec::{
 pub mod capabilities;
 pub mod failure;
 #[cfg(test)]
-pub(crate) mod isolation_test;
+mod isolation_test;
 pub mod sandbox;
 pub mod toolchain;
 pub mod workspace;
@@ -300,7 +300,7 @@ async fn compile_go(code: &str, safe_session: &str) -> Result<CompiledProgram, C
     let workspace = Workspace::create("go", safe_session)?;
     workspace.write("main.go", code).await?;
 
-    let go_path = locate_real(&std::env::var("GO_PATH").unwrap_or_else(|_| "go".to_string()));
+    let go_path = locate_real(&configured("GO_PATH", "go"));
     let mut sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&go_path)
         .with_shared_cache();
@@ -377,7 +377,7 @@ async fn compile_cpp(code: &str, safe_session: &str) -> Result<CompiledProgram, 
         .write("baseline.cpp", &header_baseline_source(code))
         .await?;
 
-    let cpp_path = locate(&std::env::var("CPP_PATH").unwrap_or_else(|_| "clang++".to_string()));
+    let cpp_path = locate(&configured("CPP_PATH", "clang++"));
     let sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&cpp_path)
         .with_shared_budget(CPP_COMPILE_LIMITS);
@@ -423,7 +423,7 @@ async fn compile_zig(code: &str, safe_session: &str) -> Result<CompiledProgram, 
     let workspace = Workspace::create("zig", safe_session)?;
     workspace.write("main.zig", code).await?;
 
-    let zig_path = locate_real(&std::env::var("ZIG_PATH").unwrap_or_else(|_| "zig".to_string()));
+    let zig_path = locate_real(&configured("ZIG_PATH", "zig"));
     let sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&zig_path)
         .with_shared_cache();
