@@ -76,7 +76,7 @@ export async function moduleFor(contents: string, plugins: Plugin[] = []) {
 
 export function serveTsxDependencies(network: ExternalNetwork) {
   network.serve(
-    "https://unpkg.com/@babel/standalone/babel.min.js",
+    "https://unpkg.com/@babel/standalone@7.29.21/babel.min.js",
     babelStandIn,
   );
   network.serve("https://esm.sh/react@18", () =>
