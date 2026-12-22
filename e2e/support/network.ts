@@ -36,6 +36,13 @@ export class ExternalNetwork {
     this.serve(url, async () => ({ body: await readFile(path), contentType }));
   }
 
+  /** The local copy that answers `url`. */
+  async bodyOf(url: string): Promise<Buffer> {
+    const load = this.served.get(url);
+    if (!load) throw new Error(`nothing answers ${url}`);
+    return Buffer.from((await load()).body);
+  }
+
   private async handle(route: Route, request: Request) {
     const url = request.url();
 
