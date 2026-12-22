@@ -3,6 +3,7 @@ import { openPythonFrame, type PythonChannel } from "./python-frame";
 import {
   type FromPython,
   PYODIDE_BASE_URL,
+  PYODIDE_INTEGRITY,
   type PythonOutput,
   parseFromPython,
 } from "./python-protocol";
@@ -38,8 +39,9 @@ type OpenChannel = (onMessage: (message: unknown) => void) => PythonChannel;
 
 async function downloadAsset(
   name: string,
-  integrity: string | undefined,
+  requestedIntegrity: string | undefined,
 ): Promise<ArrayBuffer | null> {
+  const integrity = PYODIDE_INTEGRITY.get(name) ?? requestedIntegrity;
   const result = await catchError(
     (async () => {
       const response = await fetch(`${PYODIDE_BASE_URL}${name}`, {
