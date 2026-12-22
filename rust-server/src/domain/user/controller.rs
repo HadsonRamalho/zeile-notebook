@@ -18,17 +18,17 @@ use crate::{
 };
 
 use super::dto::{
-    LoginUser, RefreshPayload, ResetPasswordPayload, SessionResponse, UpdateUser,
+    LoginUser, RefreshPayload, RegisterUser, ResetPasswordPayload, SessionResponse, UpdateUser,
     UpdateUserPassword, UserAuthInfo, UserEmail,
 };
 use super::entity::{AuthProvider, NewUser, User};
 use super::repository;
 use super::service::get_user_notebook_permissions;
 
-#[utoipa::path(post, path = "/user/register", responses((status = CREATED, body = String), (status = 401, body = ApiError)))]
+#[utoipa::path(post, path = "/user/register", request_body = RegisterUser, responses((status = CREATED, body = String), (status = 401, body = ApiError)))]
 pub async fn api_register_user(
     State(state): State<Arc<AppState>>,
-    input: Json<NewUser>,
+    input: Json<RegisterUser>,
 ) -> Result<(StatusCode, Json<SessionResponse>), ApiError> {
     let mut user_input = input.0;
     user_input.sanitize();
@@ -37,8 +37,17 @@ pub async fn api_register_user(
         return Err(ApiError::Request(errors.to_string()));
     }
 
-    if user_input.password_hash.is_some() && user_input.primary_provider == AuthProvider::Email {
-        user_input.password_hash = Some(password_hash(&user_input.password_hash.unwrap()));
+    create_account(state, user_input.into_account()).await
+}
+
+pub async fn create_account(
+    state: Arc<AppState>,
+    mut user_input: NewUser,
+) -> Result<(StatusCode, Json<SessionResponse>), ApiError> {
+    user_input.sanitize();
+
+    if let Err(errors) = user_input.validate() {
+        return Err(ApiError::Request(errors.to_string()));
     }
 
     let conn = &mut get_conn(&state.pool)
