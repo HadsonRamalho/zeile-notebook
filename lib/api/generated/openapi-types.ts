@@ -872,6 +872,22 @@ export interface paths {
     patch: operations["api_update_notebook_visibility"];
     trace?: never;
   };
+  "/notebook/{id}/ws-ticket": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["api_issue_ws_ticket"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/notifications/": {
     parameters: {
       query?: never;
@@ -1496,6 +1512,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/user/link/{provider}/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["api_link_confirm"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/user/login": {
     parameters: {
       query?: never;
@@ -1554,6 +1586,22 @@ export interface paths {
     get: operations["api_get_logged_user"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/user/oauth/exchange": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["api_oauth_exchange"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1976,6 +2024,11 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
     };
+    /** @description What the page learns about a session kept in cookies. */
+    CookieSessionResponse: {
+      /** Format: int64 */
+      expiresInSecs: number;
+    };
     CreateChallengeRequest: {
       /** Format: uuid */
       blockId?: string | null;
@@ -2219,6 +2272,9 @@ export interface components {
       /** Format: int64 */
       unreadCount: number;
     };
+    OAuthCodePayload: {
+      code: string;
+    };
     PaginatedResponse_AdminNotebookView: {
       data: {
         /** Format: date-time */
@@ -2312,6 +2368,8 @@ export interface components {
       targetValue?: string | null;
     };
     ProvidersResponse: {
+      /** @description This server can keep the session in cookies the page cannot read. */
+      cookieSession: boolean;
       providers: string[];
     };
     PublicGrantRequest: {
@@ -2728,6 +2786,11 @@ export interface components {
     ViewSensitivity: "cosmetic" | "confidential";
     VisibilityRequest: {
       isPublic: boolean;
+    };
+    WsTicketResponse: {
+      /** Format: int64 */
+      expiresInSecs: number;
+      ticket: string;
     };
   };
   responses: never;
@@ -4609,6 +4672,33 @@ export interface operations {
       };
     };
   };
+  api_issue_ws_ticket: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WsTicketResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApiError"];
+        };
+      };
+    };
+  };
   api_list_notifications: {
     parameters: {
       query?: never;
@@ -6096,6 +6186,43 @@ export interface operations {
       };
     };
   };
+  api_link_confirm: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OAuthCodePayload"];
+      };
+    };
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApiError"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApiError"];
+        };
+      };
+    };
+  };
   api_login_user: {
     parameters: {
       query?: never;
@@ -6125,7 +6252,10 @@ export interface operations {
   };
   api_oauth_login: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description `cookie` keeps the session in cookies */
+        session?: string;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -6184,6 +6314,37 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["User"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApiError"];
+        };
+      };
+    };
+  };
+  api_oauth_exchange: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OAuthCodePayload"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CookieSessionResponse"];
         };
       };
       401: {
