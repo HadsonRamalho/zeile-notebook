@@ -100,7 +100,8 @@ com `network.serveFile(...)` ou `network.serve(...)`. Limites atuais:
 
 - o TSX usa o compilador do TypeScript no lugar do Babel, e o React instalado (19) no lugar do 18;
 - o Python usa o pacote `pyodide`, na mesma versão do app, que não traz numpy, pandas nem matplotlib;
-- o Typst ainda não tem teste: o compilador não está em `node_modules`.
+- o Typst usa os pacotes `@myriaddreamin/typst*`, na mesma versão do app, com uma fonte do KaTeX no lugar
+  das fontes padrão, que não estão no npm.
 
 Service workers ficam desligados, porque as requisições deles não passariam por essa regra.
 
@@ -117,4 +118,6 @@ Service workers ficam desligados, porque as requisições deles não passariam p
 - URL de CDN muda em um bloco ⇒ atualize `e2e/support/cdn.ts`.
 - Versão do Pyodide muda em `lib/sandbox/python-protocol.ts` ⇒ mude junto o pacote `pyodide` no
   `package.json` e a URL em `e2e/support/cdn.ts`.
+- Versão do Typst muda em `lib/sandbox/typst-worker.ts` ⇒ mude junto os pacotes `@myriaddreamin/typst*`
+  no `package.json` e as URLs em `e2e/support/cdn.ts`.
 - Formato da sessão muda ⇒ atualize `e2e/support/session.ts`.
