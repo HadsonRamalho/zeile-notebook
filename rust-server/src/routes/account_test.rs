@@ -333,17 +333,40 @@ async fn saving_content_keeps_the_visibility_rule() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{page}");
-    let path = format!("/api/notebook/{}/content", page.as_str().expect("page id"));
-    let content = |public: bool| json!({ "title": "Page", "blocks": [], "isPublic": public });
+    let page = page.as_str().expect("page id");
+    let path = format!("/api/notebook/{page}/content");
 
-    for (caller, public, expected) in [
-        (&member, false, StatusCode::OK),
-        (&member, true, StatusCode::FORBIDDEN),
-        (&owner, true, StatusCode::OK),
-        (&member, true, StatusCode::OK),
-        (&member, false, StatusCode::FORBIDDEN),
+    // The title tells whether the content was saved; the last column is the stored visibility.
+    for (caller, title, sent, stored) in [
+        (&member, "first", false, false),
+        (&member, "second", true, false),
+        (&owner, "third", true, true),
+        (&member, "fourth", false, true),
+        (&owner, "fifth", false, false),
     ] {
-        let (status, body) = caller.request("PUT", &path, content(public)).await;
-        assert_eq!(status, expected, "public={public}: {body}");
+        let (status, body) = caller
+            .request(
+                "PUT",
+                &path,
+                json!({ "title": title, "blocks": [], "isPublic": sent }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{title}: {body}");
+
+        let (_, notebook) = owner
+            .request("GET", &format!("/api/notebook/{page}"), Value::Null)
+            .await;
+        assert_eq!(notebook["title"], title);
+        assert_eq!(notebook["isPublic"], stored, "{title}");
     }
+
+    let outsider = Owner::create().await.expect("database");
+    let (status, _) = outsider
+        .request(
+            "PUT",
+            &path,
+            json!({ "title": "sixth", "blocks": [], "isPublic": false }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
