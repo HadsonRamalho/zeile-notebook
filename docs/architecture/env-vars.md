@@ -64,6 +64,17 @@ tabela; os `.env.example` são o template a copiar.
 | `GO_PATH` / `ZIG_PATH` / `CPP_PATH` | pública | não | caminho dos compiladores, default resolve do sistema |
 | `ZEILE_BUILD_CACHE` | pública | não (default `files/.build-cache`) | cache de compilação Go/Zig montado read-write no sandbox, compartilhado entre sessões — sem ele, cada sessão recompila a stdlib |
 
+### Container (`rust-server/docker-compose.yml`)
+
+Lidas pelo Docker Compose, não pelo servidor. O motivo de cada valor está em
+[container.md](container.md).
+
+| Variável | Pública/secreta | Obrigatória | Descrição |
+|---|---|---|---|
+| `ZEILE_MEMORY_LIMIT` | pública | não (default `5g`) | memória do container, sem swap; deve ficar abaixo da RAM do host |
+| `ZEILE_CPU_LIMIT` | pública | não (default `2`) | CPUs do container; o Docker recusa valor maior que o número de CPUs do host |
+| `ZEILE_PIDS_LIMIT` | pública | não (default `2048`) | processos e threads do container |
+
 ### Testes
 
 | Variável | Pública/secreta | Obrigatória | Descrição |

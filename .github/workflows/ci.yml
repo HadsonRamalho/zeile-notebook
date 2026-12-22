@@ -18,6 +18,7 @@ jobs:
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
       rust: ${{ steps.filter.outputs.rust }}
+      container: ${{ steps.filter.outputs.container }}
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +30,13 @@ jobs:
               - 'rust-server/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+            container:
+              - 'rust-server/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.dockerignore'
+              - '**/*compose*.y*ml'
               - '.github/workflows/ci.yml'
             frontend:
               - '!rust-server/**'
@@ -144,3 +152,26 @@ jobs:
         working-directory: rust-server
         env:
           SCHEMA_CHECK_DATABASE_URL: postgres://zeile:zeilepass@localhost:5432/zeile_migration_test
+
+  container-test:
+    needs: changes
+    if: needs.changes.outputs.container == 'true'
+    # Restricts user namespaces with AppArmor, like the Ubuntu servers it stands for.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: node rust-server/container/check_config.mjs
+
+      - run: node --test rust-server/container/check_config.selftest.mjs
+
+      - run: docker build --tag zeile-server:ci --file rust-server/Dockerfile .
+
+      - run: sudo bash rust-server/container/install_apparmor.sh
+
+      - run: bash rust-server/container/test.sh zeile-server:ci

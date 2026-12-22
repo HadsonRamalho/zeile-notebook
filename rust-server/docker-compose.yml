@@ -17,12 +17,21 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - RUST_LOG=${RUST_LOG}
       - FRONTEND_URL=${FRONTEND_URL}
-    cap_add:
-      - SYS_ADMIN
+    # What each option allows, and why, is in docs/architecture/container.md.
+    init: true
+    cap_drop:
+      - ALL
     security_opt:
-      - apparmor:unconfined
+      - no-new-privileges:true
+      - seccomp:./container/seccomp.json
+      - apparmor:zeile-server
+      - systempaths=unconfined
+    mem_limit: ${ZEILE_MEMORY_LIMIT:-5g}
+    memswap_limit: ${ZEILE_MEMORY_LIMIT:-5g}
+    pids_limit: ${ZEILE_PIDS_LIMIT:-2048}
+    cpus: ${ZEILE_CPU_LIMIT:-2}
     volumes:
-      - ./files:/app/files
+      - api_files:/app/files
 
   db:
     image: postgres:15-alpine
@@ -39,3 +48,4 @@ services:
 
 volumes:
   postgres_data:
+  api_files:

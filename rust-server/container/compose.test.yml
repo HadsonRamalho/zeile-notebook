@@ -1,0 +1,29 @@
+# Overlay of docker-compose.yml used by test.sh. It only changes names, ports and
+# credentials: the options under test always come from docker-compose.yml.
+services:
+  api:
+    image: ${ZEILE_TEST_IMAGE}
+    pull_policy: never
+    container_name: ${COMPOSE_PROJECT_NAME}-api
+    restart: !override "no"
+    ports: !override
+      - "127.0.0.1::3099"
+    env_file: !reset []
+    environment: !override
+      DATABASE_URL: postgres://zeile:zeilepass@db:5432/zeile_db
+      DATABASE_TLS: "off"
+      JWT_SECRET: container-test-only
+      FRONTEND_URL: http://localhost:3000
+      RUST_LOG: warn
+
+  db:
+    container_name: ${COMPOSE_PROJECT_NAME}-db
+    restart: !override "no"
+    environment: !override
+      POSTGRES_USER: zeile
+      POSTGRES_PASSWORD: zeilepass
+      POSTGRES_DB: zeile_db
+    healthcheck:
+      test: pg_isready --host 127.0.0.1 --username zeile
+      interval: 1s
+      retries: 60

@@ -43,6 +43,7 @@ Toda regra nasce com um nível:
 | [architecture/i18n.md](architecture/i18n.md) | Tradução: ICU, chaves estáticas, isenções, os três checks de CI |
 | [architecture/env-vars.md](architecture/env-vars.md) | Toda variável de ambiente do projeto, pública/secreta, obrigatória/opcional |
 | [architecture/crdt.md](architecture/crdt.md) | Automerge: checkpoint × snapshot × history, migração de shape, conflito concorrente |
+| [architecture/container.md](architecture/container.md) | Permissões, limites e requisitos do container do servidor, deploy e como voltar atrás |
 | [architecture/sandbox.md](architecture/sandbox.md) | Isolamento de execução não confiável, cliente e servidor, e a paridade entre os dois |
 | [architecture/performance.md](architecture/performance.md) | O que medir em canvas/render, budget e onde a métrica vive |
 | [architecture/a11y.md](architecture/a11y.md) | Foco, navegação por teclado, contraste, aria — e onde a regra deliberadamente não se aplica |
