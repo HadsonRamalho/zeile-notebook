@@ -13,7 +13,13 @@ const ERROR_CODES_FILE = path.join(
 );
 const API_ERRORS_NAMESPACE = "api_errors";
 
-const ORPHAN_EXEMPT_PREFIXES = ["api_errors.", "login.errors.", "perm."];
+const ORPHAN_EXEMPT_PREFIXES = [
+  "api_errors.",
+  "login.errors.",
+  "perm.",
+  // Read by src-tauri/src/notice.rs, outside SOURCE_DIRS; its tests cover every key.
+  "desktop_shell.",
+];
 
 const SOURCE_DIRS = [
   "app",

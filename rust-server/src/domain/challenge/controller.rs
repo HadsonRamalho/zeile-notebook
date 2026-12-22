@@ -471,8 +471,8 @@ pub async fn api_run_samples(
 
     let bin = match compile_code(&payload.language.to_string(), &payload.code, &session).await {
         Ok(b) => b,
-        Err(msg) => {
-            let trimmed: String = msg.chars().take(2000).collect();
+        Err(failure) => {
+            let trimmed: String = failure.to_string().chars().take(2000).collect();
             return Ok(Json(RunSamplesResponse {
                 compile_error: Some(trimmed),
                 results: Vec::new(),

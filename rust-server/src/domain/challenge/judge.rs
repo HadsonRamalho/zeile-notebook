@@ -273,10 +273,10 @@ async fn evaluate(state: &AppState, submission_id: Uuid) -> Judgement {
     .await
     {
         Ok(path) => path,
-        Err(msg) => {
+        Err(failure) => {
             return Judgement::failed(
                 SubmissionStatus::CompileError,
-                truncate(&msg, STDERR_SNIPPET_LIMIT).unwrap_or_default(),
+                truncate(&failure.to_string(), STDERR_SNIPPET_LIMIT).unwrap_or_default(),
             );
         }
     };

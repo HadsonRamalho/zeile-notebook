@@ -154,7 +154,7 @@ Não valem pergunta, mas precisam entrar em algum PR:
 - `unsafe { std::env::set_var(…) }` em `embedded_pg.rs`, em contexto async — devolver a URL e passá-la adiante em vez de mutar o ambiente.
 - `dotenvy::dotenv()` dentro de `embedded_pg::ensure_running()` — segundo lugar carregando env; reconciliar com o `env-vars.md` do Q61.
 - `BASE_URL` continua exportado de `lib/api/base.ts` sem ser usado para montar URL — resíduo, e é justamente o que `login-form`/`profile-form` importam (furo 2 do Q99).
-- `wait_for_port` no timeout apenas `log::warn!` e cria a janela: tela branca sem erro. Trocar pelo `health/ready` do Q67 e, falhando, mostrar erro ao usuário.
+- ~~`wait_for_port` no timeout apenas `log::warn!` e cria a janela: tela branca sem erro.~~ Resolvido: o shell confirma a identidade dos serviços locais e, falhando, mostra um aviso ([desktop.md](architecture/desktop.md)).
 
 ### ⚠ Restrição de sequenciamento que a branch impõe
 

@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use hyper::StatusCode;
 use serde_json::json;
 
+use crate::controllers::shell_identity::{Role, carries_valid_proof};
 use crate::models::state::AppState;
 use crate::shutdown::Reason;
 
@@ -60,7 +61,10 @@ pub async fn request_shutdown(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
 
-    if !tokens_match(&expected, received) {
+    let authorized = tokens_match(&expected, received)
+        || carries_valid_proof(&expected, Role::Shutdown, request.headers());
+
+    if !authorized {
         tracing::warn!("shutdown refused: invalid session token");
         return StatusCode::FORBIDDEN.into_response();
     }
