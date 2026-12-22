@@ -40,6 +40,7 @@ function loadBabel(): Promise<BabelGlobal> {
 
   return new Promise<BabelGlobal>((resolve, reject) => {
     const script = document.createElement("script");
+    // Babel 8 writes JSX in a form that the preview cannot load.
     script.src = appFileUrl(
       new URL("@babel/standalone/babel.min.js", import.meta.url),
     );
