@@ -259,6 +259,37 @@ async fn a_session_in_cookies_never_shows_the_tokens() {
 }
 
 #[tokio::test]
+async fn a_session_in_cookies_works_through_the_site_server() {
+    let Some(account) = Account::create().await else {
+        return;
+    };
+    const FORWARDED: [(&str, &str); 5] = [
+        ("x-forwarded-for", "203.0.113.7"),
+        ("x-forwarded-host", "site.example.test"),
+        ("x-forwarded-proto", "https"),
+        ("x-real-ip", "203.0.113.7"),
+        ("via", "1.1 site"),
+    ];
+    let through_site = |extra: &[(&'static str, &'static str)]| [&FORWARDED[..], extra].concat();
+
+    let session = account
+        .login(&through_site(&[COOKIE_MODE, FROM_SITE]))
+        .await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    assert_no_token(&session);
+
+    let jar = session.jar();
+    let mut headers: Vec<(&str, &str)> = through_site(&[]);
+    headers.push(("cookie", &jar));
+    assert_eq!(account.me(&headers).await.status, StatusCode::OK);
+
+    headers.extend([COOKIE_MODE, FROM_SITE]);
+    let renewed = account.post("/api/user/refresh", &headers, None).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+    assert_no_token(&renewed);
+}
+
+#[tokio::test]
 async fn registering_can_start_a_session_in_cookies() {
     let Some(mut account) = Account::create().await else {
         return;
