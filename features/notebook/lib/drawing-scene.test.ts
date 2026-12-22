@@ -1,9 +1,11 @@
+import * as Automerge from "@automerge/automerge";
 import { describe, expect, it } from "vitest";
 import type { Block, DrawingElement } from "@/types/block-types";
 import type { Notebook } from "@/types/notebook-types";
 import {
   readSceneElements,
   sceneSignature,
+  withoutEmbeddedPages,
   writeSceneElements,
 } from "./drawing-scene";
 
@@ -234,5 +236,179 @@ describe("sceneSignature", () => {
     const roundTrip = JSON.parse(JSON.stringify(els)) as DrawingElement[];
 
     expect(sceneSignature(roundTrip)).toBe(sceneSignature(els));
+  });
+});
+
+const EMBEDDED_TYPES = ["iframe", "embeddable", "magicframe"];
+
+describe("embedded pages in a scene", () => {
+  const shapes = [
+    element("rect", { link: "https://example.com/doc" }),
+    element("frame", { type: "frame", name: "Quadro" }),
+    element("text", { type: "text", text: "iframe", frameId: "frame" }),
+    element("arrow", {
+      type: "arrow",
+      points: [
+        [0, 0],
+        [5, 5],
+      ],
+    }),
+  ];
+
+  it("keeps every other element untouched on a read and write round trip", () => {
+    const doc = notebook([drawingBlock("b1")]);
+
+    writeSceneElements(doc, "b1", shapes);
+
+    expect(readSceneElements(doc, "b1")).toEqual(shapes);
+  });
+
+  it("returns the same list when there is nothing to leave out", () => {
+    expect(withoutEmbeddedPages(shapes)).toBe(shapes);
+  });
+
+  it.each(EMBEDDED_TYPES)("leaves %s out when reading", (type) => {
+    const doc = notebook([
+      drawingBlock("b1", {
+        rect: element("rect"),
+        page: element("page", { type, link: "https://example.com" }),
+      }),
+    ]);
+
+    expect(readSceneElements(doc, "b1").map((e) => e.id)).toEqual(["rect"]);
+  });
+
+  it.each(EMBEDDED_TYPES)("leaves %s out when writing", (type) => {
+    const doc = notebook([drawingBlock("b1")]);
+
+    writeSceneElements(doc, "b1", [
+      element("rect"),
+      element("page", { type, link: "https://example.com" }),
+    ]);
+
+    expect(Object.keys(doc.blocks[0]?.scene?.elements ?? {})).toEqual(["rect"]);
+  });
+
+  it("ignores entries that are not elements", () => {
+    const doc = notebook([
+      drawingBlock("b1", {
+        rect: element("rect"),
+        broken: null as unknown as DrawingElement,
+      }),
+    ]);
+
+    expect(readSceneElements(doc, "b1").map((e) => e.id)).toEqual(["rect"]);
+  });
+});
+
+// Mirrors the guard in drawing-cell.tsx over real documents: commits only when
+// the signature of the visible scene differs from the last synced one.
+class Replica {
+  commits = 0;
+  private synced: string;
+
+  constructor(public doc: Automerge.Doc<Notebook>) {
+    this.synced = sceneSignature(this.visible());
+  }
+
+  visible() {
+    return readSceneElements(this.doc, "b1");
+  }
+
+  onCanvasChange(received: readonly DrawingElement[]) {
+    const elements = withoutEmbeddedPages(received);
+    const signature = sceneSignature(elements);
+    if (signature === this.synced) return;
+    this.synced = signature;
+    this.commits++;
+    this.doc = Automerge.change(this.doc, (d) =>
+      writeSceneElements(d, "b1", elements),
+    );
+  }
+
+  receive(other: Replica) {
+    this.doc = Automerge.merge(this.doc, Automerge.clone(other.doc));
+    const remote = this.visible();
+    this.synced = sceneSignature(remote);
+    // The canvas reports every scene it is given, with bumped versions.
+    this.onCanvasChange(
+      remote.map((e) => ({ ...e, version: e.version + 1, versionNonce: 9 })),
+    );
+  }
+}
+
+describe("replicas sharing an old scene with an embedded page", () => {
+  function replicas() {
+    const base = Automerge.from(
+      notebook([
+        drawingBlock("b1", {
+          rect: element("rect"),
+          circle: element("circle", { type: "ellipse" }),
+          page: element("page", { type: "embeddable", link: "https://a.test" }),
+        }),
+      ]) as unknown as Record<string, unknown>,
+    ) as unknown as Automerge.Doc<Notebook>;
+    return [
+      new Replica(Automerge.clone(base)),
+      new Replica(Automerge.clone(base)),
+    ] as const;
+  }
+
+  const ids = (replica: Replica) =>
+    replica
+      .visible()
+      .map((e) => e.id)
+      .sort();
+
+  it("does not write anything just by opening the scene", () => {
+    const [a, b] = replicas();
+    const before = Automerge.getHeads(a.doc);
+
+    a.onCanvasChange(a.visible());
+    b.onCanvasChange(b.visible());
+    a.receive(b);
+    b.receive(a);
+
+    expect(a.commits + b.commits).toBe(0);
+    expect(Automerge.getHeads(a.doc)).toEqual(before);
+  });
+
+  it("settles after one edit and keeps the other elements", () => {
+    const [a, b] = replicas();
+
+    a.onCanvasChange([...a.visible(), element("new")]);
+    for (let round = 0; round < 5; round++) {
+      b.receive(a);
+      a.receive(b);
+    }
+
+    expect(a.commits).toBe(1);
+    expect(b.commits).toBe(0);
+    expect(ids(a)).toEqual(["circle", "new", "rect"]);
+    expect(ids(b)).toEqual(ids(a));
+    expect(Automerge.getHeads(b.doc)).toEqual(Automerge.getHeads(a.doc));
+  });
+
+  it("keeps the edits both replicas made at the same time", () => {
+    const [a, b] = replicas();
+
+    a.onCanvasChange([...a.visible(), element("from-a")]);
+    b.onCanvasChange([...b.visible(), element("from-b")]);
+    for (let round = 0; round < 5; round++) {
+      a.receive(b);
+      b.receive(a);
+    }
+
+    expect(a.commits + b.commits).toBe(2);
+    expect(ids(a)).toEqual(["circle", "from-a", "from-b", "rect"]);
+    expect(ids(b)).toEqual(ids(a));
+  });
+
+  it("does not commit when the canvas receives only an embedded page", () => {
+    const [a] = replicas();
+
+    a.onCanvasChange([...a.visible(), element("extra", { type: "iframe" })]);
+
+    expect(a.commits).toBe(0);
   });
 });
