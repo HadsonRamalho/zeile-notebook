@@ -402,6 +402,7 @@ pub async fn register_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_toolchain::{self, Tool};
 
     #[test]
     fn the_envelope_carries_cpu_and_memory() {
@@ -496,8 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fork_bomb_does_not_escape_the_sandbox() {
-        if !exists("bwrap") || !exists("prlimit") || !exists("sh") {
-            eprintln!("bwrap/prlimit/sh missing; test skipped");
+        if !test_toolchain::ready(&[Tool::Bwrap, Tool::Prlimit, Tool::Shell]) {
             return;
         }
 
@@ -541,14 +541,6 @@ mod tests {
         assert!(args.contains(&"--as=1073741824".to_string()), "{args:?}");
     }
 
-    fn exists(binary: &str) -> bool {
-        std::process::Command::new("sh")
-            .args(["-c", &format!("command -v {binary}")])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
     #[test]
     fn the_execution_envelope_clears_the_servers_environment() {
         let args = run_envelope_args("/app/bin", RunLimits::default());
@@ -579,8 +571,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_servers_environment_does_not_leak_into_user_code() {
-        if !exists("bwrap") || !exists("prlimit") {
-            eprintln!("bwrap/prlimit missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::SANDBOX) {
             return;
         }
 
@@ -603,8 +594,7 @@ mod tests {
 
     #[test]
     fn the_limits_reach_the_child_process() {
-        if !exists("prlimit") || !exists("sh") {
-            eprintln!("prlimit or sh missing; test skipped");
+        if !test_toolchain::ready(&[Tool::Prlimit, Tool::Shell]) {
             return;
         }
 

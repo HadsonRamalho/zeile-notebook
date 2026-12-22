@@ -20,6 +20,8 @@
     "types:check": "next typegen && tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
+    "test:browser": "playwright test",
+    "test:browser:build": "NEXT_PUBLIC_MODE=NO_ENDPOINTS NEXT_PUBLIC_API=http://localhost:3100/api NEXT_PUBLIC_RUST_NOTEBOOK_API=http://localhost:3100/api NEXT_PUBLIC_WS_URL=http://localhost:3100/api next build",
     "lint": "biome check",
     "format": "biome format --write",
     "tauri": "tauri",
@@ -94,6 +96,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.11",
+    "@playwright/test": "^1.66.1",
     "@serwist/cli": "^9.5.11",
     "@serwist/turbopack": "^9.5.11",
     "@tailwindcss/postcss": "^4.1.18",
