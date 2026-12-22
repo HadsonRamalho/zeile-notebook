@@ -30,6 +30,8 @@ pub mod challenge;
 mod challenge_judge_test;
 pub mod docs;
 #[cfg(test)]
+mod execution_limits_test;
+#[cfg(test)]
 mod health_test;
 #[cfg(test)]
 mod middleware_test;

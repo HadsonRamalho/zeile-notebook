@@ -158,6 +158,7 @@ pub struct Submission {
     pub error_message: Option<String>,
     pub created_at: DateTime<Utc>,
     pub judged_at: Option<DateTime<Utc>>,
+    pub heartbeat_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Insertable)]
