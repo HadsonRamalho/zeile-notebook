@@ -19,6 +19,9 @@ import type { Block, TsMode } from "@/types/block-types";
 import { EditorHeader } from "../default/editor-header";
 import { SandpackManager } from "./sandpack-manager";
 
+// Babel 8 writes JSX in a form that the preview cannot load.
+const BABEL_URL = "https://unpkg.com/@babel/standalone@7.29.21/babel.min.js";
+
 interface TsxEditorProps {
   pageFiles: Record<string, string>;
   block: Block;
@@ -89,7 +92,7 @@ export function TsxEditor({
     global.require = undefined;
 
     const script = document.createElement("script");
-    script.src = "https://unpkg.com/@babel/standalone/babel.min.js";
+    script.src = BABEL_URL;
     script.async = true;
 
     script.onload = () => {
@@ -143,7 +146,7 @@ export function TsxEditor({
       )}
     >
       <Script
-        src="https://unpkg.com/@babel/standalone/babel.min.js"
+        src={BABEL_URL}
         strategy="lazyOnload"
         onLoad={() => setBabelReady(true)}
       />
