@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 use utoipa::ToSchema;
 
-use crate::executor::sandbox::{CompileSandbox, absolute_path};
+use crate::executor::failure::CompileFailure;
+use crate::executor::sandbox::{CompileSandbox, CompilerOutput};
+use crate::executor::toolchain::{configured, go_root, locate, locate_real};
+use crate::executor::workspace::{CompiledProgram, Workspace};
 use crate::file::{RunLimits, RunOutcome, run_safe_bin, setup_user_env};
 use crate::sec::ast::rust::verify_rust_ast;
 use crate::sec::{
@@ -12,7 +15,20 @@ use crate::sec::{
 };
 
 pub mod capabilities;
+pub mod failure;
+#[cfg(test)]
+mod isolation_test;
 pub mod sandbox;
+pub mod toolchain;
+pub mod workspace;
+
+/// C++ templates and constant evaluation make compile time trivially
+/// attacker-controlled, so its budget is much shorter than the default.
+pub const CPP_COMPILE_LIMITS: RunLimits = RunLimits {
+    cpu_secs: 10,
+    mem_kb: 2 * 1024 * 1024,
+    wall_ms: 12_000,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecVerdict {
@@ -50,16 +66,6 @@ impl From<ExecVerdict> for ExecStatus {
 }
 
 impl ExecStatus {
-    pub fn from_run_outcome(out: &RunOutcome) -> Self {
-        if out.timed_out {
-            ExecStatus::Timeout
-        } else if out.exit_ok {
-            ExecStatus::Ok
-        } else {
-            ExecStatus::RuntimeError
-        }
-    }
-
     pub fn default_error_code(&self) -> Option<&'static str> {
         match self {
             ExecStatus::Ok => None,
@@ -116,14 +122,18 @@ pub fn sanitize_session(session: &str) -> String {
     session.replace(|c: char| !c.is_alphanumeric(), "_")
 }
 
-pub async fn compile_code(language: &str, code: &str, session: &str) -> Result<String, String> {
+pub async fn compile_code(
+    language: &str,
+    code: &str,
+    session: &str,
+) -> Result<CompiledProgram, CompileFailure> {
     let safe_session = sanitize_session(session);
     match language {
         "rust" => compile_rust(code, &safe_session).await,
         "go" => compile_go(code, &safe_session).await,
         "cpp" => compile_cpp(code, &safe_session).await,
         "zig" => compile_zig(code, &safe_session).await,
-        other => Err(format!("Unsupported language: {}", other)),
+        other => Err(CompileFailure::UnsupportedLanguage(other.to_string())),
     }
 }
 
@@ -140,7 +150,7 @@ pub async fn execute_code(
 ) -> ExecResult {
     match compile_code(language, code, session).await {
         Ok(bin_path) => run_compiled(&bin_path, stdin, limits).await,
-        Err(msg) => ExecResult::compile_error(msg),
+        Err(failure) => ExecResult::compile_error(failure.to_string()),
     }
 }
 
@@ -168,18 +178,18 @@ pub fn sandbox_rust(abs_project_path: String) -> CompileSandbox {
         .with_env("CARGO_HOME", cargo_dir)
 }
 
-async fn compile_rust(code: &str, safe_session: &str) -> Result<String, String> {
+async fn compile_rust(code: &str, safe_session: &str) -> Result<CompiledProgram, CompileFailure> {
     compile_rust_with_warnings(code, safe_session)
         .await
-        .map(|(path, _)| path)
+        .map(|(path, _)| CompiledProgram::in_session(path))
 }
 
 pub async fn compile_rust_with_warnings(
     code: &str,
     safe_session: &str,
-) -> Result<(String, String), String> {
-    verify_code(code)?;
-    verify_rust_ast(code)?;
+) -> Result<(String, String), CompileFailure> {
+    verify_code(code).map_err(CompileFailure::SecurityRejected)?;
+    verify_rust_ast(code).map_err(CompileFailure::SecurityRejected)?;
 
     let project_path = setup_user_env(safe_session).await;
     let src_path = project_path.join("src");
@@ -188,7 +198,7 @@ pub async fn compile_rust_with_warnings(
     let safe_code = format!("#![forbid(unsafe_code)]\n{}", code);
     tokio::fs::write(&file_path, &safe_code)
         .await
-        .map_err(|e| format!("Error saving file: {}", e))?;
+        .map_err(|e| CompileFailure::Workspace(e.to_string()))?;
 
     let compile_output = sandbox_rust(project_absolute_path(&project_path))
         .run(
@@ -229,9 +239,12 @@ pub async fn compile_rust_with_warnings(
         let final_stderr = if !formatted_errors.is_empty() {
             formatted_errors
         } else {
-            String::from_utf8_lossy(&compile_output.stderr).to_string()
+            compile_output.diagnostics()
         };
-        return Err(format!("Compile error:\n{}", final_stderr));
+        return Err(CompileFailure::Diagnostics {
+            language: "Rust",
+            diagnostics: final_stderr,
+        });
     }
 
     let path = exe_path.unwrap_or_else(|| {
@@ -246,24 +259,55 @@ pub async fn compile_rust_with_warnings(
     Ok((path, formatted_errors))
 }
 
-async fn compile_go(code: &str, safe_session: &str) -> Result<String, String> {
-    verify_go_code(code)?;
+const CPP_LIMIT_MARKERS: &[&str] = &[
+    "exceeded maximum depth",
+    "recursive template instantiation",
+    "template instantiation depth",
+    "nested too deeply",
+    "memory exhausted",
+    "out of memory",
+    "failed due to signal",
+    "signal terminated program",
+];
+
+const GO_LIMIT_MARKERS: &[&str] = &["signal: killed", "fatal error: runtime: out of memory"];
+
+fn compiler_failure(
+    language: &'static str,
+    limit_markers: &[&str],
+    output: &CompilerOutput,
+) -> CompileFailure {
+    let diagnostics = output.diagnostics();
+    let lowercase = diagnostics.to_lowercase();
+
+    if output.killed_by_signal() || limit_markers.iter().any(|m| lowercase.contains(m)) {
+        return CompileFailure::ResourceLimit {
+            language,
+            diagnostics,
+        };
+    }
+
+    CompileFailure::Diagnostics {
+        language,
+        diagnostics,
+    }
+}
+
+async fn compile_go(code: &str, safe_session: &str) -> Result<CompiledProgram, CompileFailure> {
+    verify_go_code(code).map_err(CompileFailure::SecurityRejected)?;
 
     let bin_name = format!("app_{}", safe_session);
-    let user_dir = format!("files/go/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
+    let workspace = Workspace::create("go", safe_session)?;
+    workspace.write("main.go", code).await?;
 
-    let file_path = Path::new(&user_dir).join("main.go");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
-
-    tokio::fs::write(&file_path, code)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let go_path = std::env::var("GO_PATH").unwrap_or_else(|_| "go".to_string());
-    let sandbox = CompileSandbox::new(absolute_path(&user_dir)?)
+    let go_path = locate_real(&configured("GO_PATH", "go"));
+    let mut sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&go_path)
         .with_shared_cache();
+
+    if let Some(root) = go_root(&go_path) {
+        sandbox = sandbox.with_toolchain(root);
+    }
 
     let compile_output = sandbox
         .clone()
@@ -275,98 +319,112 @@ async fn compile_go(code: &str, safe_session: &str) -> Result<String, String> {
         .run(&go_path, &["build", "-o", &bin_name, "main.go"])
         .await?;
 
-    if compile_output.status.success() {
-        return Ok(bin_path.to_string_lossy().to_string());
+    if compile_output.success() {
+        return Ok(CompiledProgram::in_workspace(workspace, &bin_name));
     }
 
-    Err(format!(
-        "Go compile error:\n{}",
-        String::from_utf8_lossy(&compile_output.stderr)
-    ))
+    Err(compiler_failure("Go", GO_LIMIT_MARKERS, &compile_output))
 }
 
-async fn compile_cpp(code: &str, safe_session: &str) -> Result<String, String> {
-    verify_cpp_code(code)?;
+fn cpp_constexpr_limit(compiler: &str) -> &'static str {
+    let is_gcc = Path::new(compiler)
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .is_some_and(|n| n.contains("g++") && !n.contains("clang"));
+
+    if is_gcc {
+        "-fconstexpr-ops-limit=33554432"
+    } else {
+        "-fconstexpr-steps=1000000"
+    }
+}
+
+async fn preprocess_cpp(
+    sandbox: &CompileSandbox,
+    compiler: &str,
+    file: &str,
+) -> Result<String, CompileFailure> {
+    let output = sandbox
+        .run(compiler, &["-E", "-P", "-std=c++20", file])
+        .await?;
+
+    if !output.success() {
+        return Err(compiler_failure("C++", CPP_LIMIT_MARKERS, &output));
+    }
+
+    // A partial text cannot be verified.
+    if output.stdout_truncated {
+        return Err(CompileFailure::ResourceLimit {
+            language: "C++",
+            diagnostics: "preprocessed source is too large".to_string(),
+        });
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+async fn compile_cpp(code: &str, safe_session: &str) -> Result<CompiledProgram, CompileFailure> {
+    verify_cpp_code(code).map_err(CompileFailure::SecurityRejected)?;
 
     let bin_name = format!("app_{}", safe_session);
-    let user_dir = format!("files/cpp/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
+    let workspace = Workspace::create("cpp", safe_session)?;
+    workspace.write("main.cpp", code).await?;
 
-    let file_path = Path::new(&user_dir).join("main.cpp");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
+    // Kept apart from the submission: next to it, including `main.cpp` would
+    // turn the submitted code itself into part of the baseline.
+    let baseline_workspace = Workspace::create("cpp", &format!("{safe_session}_baseline"))?;
+    baseline_workspace
+        .write("baseline.cpp", &header_baseline_source(code))
+        .await?;
 
-    tokio::fs::write(&file_path, code)
-        .await
-        .map_err(|e| e.to_string())?;
+    let cpp_path = locate(&configured("CPP_PATH", "clang++"));
+    let sandbox = CompileSandbox::new(workspace.absolute()?)
+        .with_compiler(&cpp_path)
+        .with_shared_budget(CPP_COMPILE_LIMITS);
 
-    let baseline_path = Path::new(&user_dir).join("baseline.cpp");
-    tokio::fs::write(&baseline_path, header_baseline_source(code))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut baseline_sandbox = sandbox.clone();
+    baseline_sandbox.workdir = baseline_workspace.absolute()?;
 
-    let cpp_path = std::env::var("CPP_PATH").unwrap_or_else(|_| "clang++".to_string());
-    let sandbox = CompileSandbox::new(absolute_path(&user_dir)?).with_compiler(&cpp_path);
-
-    let (full_result, baseline_result) = tokio::join!(
-        sandbox.run(&cpp_path, &["-E", "-P", "-std=c++20", "main.cpp"]),
-        sandbox.run(&cpp_path, &["-E", "-P", "-std=c++20", "baseline.cpp"])
+    let (full, baseline) = tokio::join!(
+        preprocess_cpp(&sandbox, &cpp_path, "main.cpp"),
+        preprocess_cpp(&baseline_sandbox, &cpp_path, "baseline.cpp")
     );
 
-    let full_output = full_result?;
-
-    if !full_output.status.success() {
-        return Err(format!(
-            "C++ compile error:\n{}",
-            String::from_utf8_lossy(&full_output.stderr)
-        ));
-    }
-
-    let baseline_output = baseline_result?;
-
-    if !baseline_output.status.success() {
-        return Err(format!(
-            "C++ compile error:\n{}",
-            String::from_utf8_lossy(&baseline_output.stderr)
-        ));
-    }
-
-    let full = String::from_utf8_lossy(&full_output.stdout);
-    let baseline = String::from_utf8_lossy(&baseline_output.stdout);
-    verify_cpp_preprocessed(&diff_new_lines(&full, &baseline))?;
+    verify_cpp_preprocessed(&diff_new_lines(&full?, &baseline?))
+        .map_err(CompileFailure::SecurityRejected)?;
 
     let compile_output = sandbox
         .run(
             &cpp_path,
-            &["-O2", "-std=c++20", "-o", &bin_name, "main.cpp"],
+            &[
+                "-O2",
+                "-Wall",
+                "-std=c++20",
+                "-ftemplate-depth=256",
+                cpp_constexpr_limit(&cpp_path),
+                "-o",
+                &bin_name,
+                "main.cpp",
+            ],
         )
         .await?;
 
-    if compile_output.status.success() {
-        return Ok(bin_path.to_string_lossy().to_string());
+    if compile_output.success() {
+        return Ok(CompiledProgram::in_workspace(workspace, &bin_name));
     }
 
-    Err(format!(
-        "C++ compile error:\n{}",
-        String::from_utf8_lossy(&compile_output.stderr)
-    ))
+    Err(compiler_failure("C++", CPP_LIMIT_MARKERS, &compile_output))
 }
 
-async fn compile_zig(code: &str, safe_session: &str) -> Result<String, String> {
-    verify_zig_code(code)?;
+async fn compile_zig(code: &str, safe_session: &str) -> Result<CompiledProgram, CompileFailure> {
+    verify_zig_code(code).map_err(CompileFailure::SecurityRejected)?;
 
     let bin_name = format!("app_{}", safe_session);
-    let user_dir = format!("files/zig/{}", safe_session);
-    tokio::fs::create_dir_all(&user_dir).await.ok();
+    let workspace = Workspace::create("zig", safe_session)?;
+    workspace.write("main.zig", code).await?;
 
-    let file_path = Path::new(&user_dir).join("main.zig");
-    let bin_path = Path::new(&user_dir).join(&bin_name);
-
-    tokio::fs::write(&file_path, code)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let zig_path = std::env::var("ZIG_PATH").unwrap_or_else(|_| "zig".to_string());
-    let sandbox = CompileSandbox::new(absolute_path(&user_dir)?)
+    let zig_path = locate_real(&configured("ZIG_PATH", "zig"));
+    let sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&zig_path)
         .with_shared_cache();
 
@@ -390,19 +448,17 @@ async fn compile_zig(code: &str, safe_session: &str) -> Result<String, String> {
         )
         .await?;
 
-    if compile_output.status.success() {
-        return Ok(bin_path.to_string_lossy().to_string());
+    if compile_output.success() {
+        return Ok(CompiledProgram::in_workspace(workspace, &bin_name));
     }
 
-    Err(format!(
-        "Zig compile error:\n{}",
-        String::from_utf8_lossy(&compile_output.stderr)
-    ))
+    Err(compiler_failure("Zig", &[], &compile_output))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executor::sandbox::absolute_path;
     use crate::test_toolchain;
 
     const HELLO_GO: &str = r#"package main

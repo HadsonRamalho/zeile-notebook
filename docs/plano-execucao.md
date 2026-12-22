@@ -355,7 +355,7 @@ Independentes entre si e do resto da ordem:
 - [ ] `down.sql` com destrutividade declarada no cabeçalho (Q56b)
 - [ ] Gatilho de volume para `CREATE INDEX CONCURRENTLY` (Q59)
 - [ ] Idempotência do `backgroundSync` — auditar o que a fila reenvia (Q72)
-- [ ] `wait_for_port` → `health/ready` com erro visível ao usuário em vez de tela branca
+- [x] `wait_for_port` → confirmação de identidade com erro visível ao usuário em vez de tela branca
 - [ ] `unsafe { set_var }` em `embedded_pg.rs`; `dotenvy::dotenv()` em segundo lugar; `BASE_URL` residual em `lib/api/base.ts`
 
 #### 19 · Migração para Catcher (Q109) — [x] concluída
