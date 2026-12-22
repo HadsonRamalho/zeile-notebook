@@ -180,9 +180,9 @@ pub(crate) async fn finish_login(
 
     let (github_id, google_id) = external_ids(provider, &identity.external_id);
 
-    let registration = user_controller::api_register_user(
-        State(state_app),
-        Json(NewUser {
+    let registration = user_controller::create_account(
+        state_app,
+        NewUser {
             name: identity.name,
             email: identity.email.clone(),
             password_hash: None,
@@ -190,7 +190,7 @@ pub(crate) async fn finish_login(
             github_id,
             google_id,
             avatar_url: identity.avatar_url,
-        }),
+        },
     )
     .await;
 

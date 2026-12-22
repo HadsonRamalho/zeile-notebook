@@ -84,7 +84,7 @@ tabela; os `.env.example` são o template a copiar.
 | `ZEILE_LOG_RETENTION_DAYS` | pública | não (default 3) | retenção dos logs por execução em `logs/` |
 | `ZEILE_LOG_MAX_MB` | pública | não (default 512) | teto de todos os arquivos de `logs/` somados, em MiB; os mais antigos saem primeiro |
 | `ZEILE_RATE_LIMIT_OFF` | pública | não (default `false`) | desliga o teto global de requisições — só para teste de carga |
-| `ZEILE_METRICS_TOKEN` | secreta | não | token para `GET /api/metrics` fora do loopback, via header `x-zeile-metrics-token`; sem ele só loopback e admin |
+| `ZEILE_METRICS_TOKEN` | secreta | não | token para `GET /api/metrics` fora do loopback, via header `x-zeile-metrics-token`; sem ele só loopback direto e admin (chamada repassada por proxy não conta como loopback) |
 
 ### Desktop
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::response::IntoResponse;
-use hyper::StatusCode;
+use hyper::{HeaderMap, StatusCode};
 use serde_json::json;
 
 use crate::controllers::shell_identity::{Role, carries_valid_proof};
@@ -37,6 +37,19 @@ pub fn is_loopback(peer: Option<&SocketAddr>) -> bool {
     peer.is_some_and(|addr| addr.ip().is_loopback())
 }
 
+fn was_forwarded(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name.starts_with("x-forwarded-") || ["forwarded", "x-real-ip", "via"].contains(&name)
+    })
+}
+
+/// A reverse proxy on this host also connects from loopback, so a forwarded request does not
+/// count as local.
+pub fn is_direct_loopback(peer: Option<&SocketAddr>, headers: &HeaderMap) -> bool {
+    is_loopback(peer) && !was_forwarded(headers)
+}
+
 pub async fn request_shutdown(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -50,7 +63,7 @@ pub async fn request_shutdown(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
 
-    if !is_loopback(peer.as_ref()) {
+    if !is_direct_loopback(peer.as_ref(), request.headers()) {
         tracing::warn!("shutdown refused: caller is not on loopback");
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -114,5 +127,27 @@ mod tests {
         assert!(is_loopback(Some(&local)));
         assert!(is_loopback(Some(&local_v6)));
         assert!(!is_loopback(Some(&lan)));
+    }
+
+    #[test]
+    fn a_forwarded_request_is_not_direct_loopback() {
+        let local: SocketAddr = "127.0.0.1:52000".parse().unwrap();
+        assert!(is_direct_loopback(Some(&local), &HeaderMap::new()));
+
+        for name in [
+            "Forwarded",
+            "Via",
+            "X-Real-IP",
+            "X-Forwarded-For",
+            "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                name.parse::<axum::http::HeaderName>().unwrap(),
+                "value".parse().unwrap(),
+            );
+            assert!(!is_direct_loopback(Some(&local), &headers), "{name}");
+        }
     }
 }

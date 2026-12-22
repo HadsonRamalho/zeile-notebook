@@ -225,7 +225,7 @@ pub fn scrape_token() -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
-/// Who can scrape the metrics. Loopback gets in without a credential for the
+/// Who can scrape the metrics. A direct loopback call gets in without a credential for the
 /// same reason as /internal/shutdown: that's where local collectors run, and
 /// a Prometheus doesn't carry a JWT — the scrape token exists for it.
 pub async fn authorized_to_scrape(
@@ -234,7 +234,7 @@ pub async fn authorized_to_scrape(
     peer: Option<&SocketAddr>,
     expected: Option<&str>,
 ) -> bool {
-    if peer.is_some_and(|addr| addr.ip().is_loopback()) {
+    if crate::controllers::shutdown::is_direct_loopback(peer, headers) {
         return true;
     }
 
