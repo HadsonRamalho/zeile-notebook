@@ -830,6 +830,22 @@
     "network_error": "Erro: Não foi possível se comunicar com o servidor.",
     "error_prefix": "Erro: {error}"
   },
+  "run_button": {
+    "run": "Executar",
+    "running": "Compilando...",
+    "stop": "Parar"
+  },
+  "python": {
+    "preparing": "Preparando o Python…",
+    "executing": "Executando…",
+    "timed_out": "A execução passou de {seconds} segundos e foi interrompida.",
+    "stopped": "Execução interrompida.",
+    "state_lost": "O Python foi reiniciado e as variáveis deste caderno foram perdidas. Execute de novo os blocos que as definem.",
+    "crashed": "O Python parou de responder.",
+    "unavailable": "Não foi possível carregar o Python. Verifique a conexão e tente novamente.",
+    "truncated": "Parte da saída foi descartada porque passou do limite.",
+    "figure_alt": "Figura {number} gerada pelo código"
+  },
   "free_drawing": {
     "focus_mode": "Modo foco",
     "exit_focus_mode": "Sair do modo foco",

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PublicNotebookView } from "@/features/notebook/components/public/public-notebook-view";
+import { PythonProvider } from "@/features/notebook/context/python-context";
 
 async function fetchPublicMeta(slug: string) {
   const base = process.env.NEXT_PUBLIC_API || "http://localhost:3099/api";
@@ -40,5 +41,9 @@ export default async function PublicNotebookPage(
   props: PageProps<"/[lang]/p/[slug]">,
 ) {
   const { slug } = await props.params;
-  return <PublicNotebookView slug={slug} />;
+  return (
+    <PythonProvider key={slug}>
+      <PublicNotebookView slug={slug} />
+    </PythonProvider>
+  );
 }
