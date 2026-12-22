@@ -3,6 +3,33 @@
 export const PYODIDE_BASE_URL =
   "https://cdn.jsdelivr.net/pyodide/v0.25.0/full/";
 
+/**
+ * The files Python starts from. Packages are checked against the hashes in
+ * `pyodide-lock.json`.
+ */
+export const PYODIDE_INTEGRITY: ReadonlyMap<string, string> = new Map([
+  [
+    "pyodide.js",
+    "sha384-b4IZetZNE8bVncsQqlcH4ZZFC58BslGU2LVj47xUtIMOw72axMESbPe8spBylXnd",
+  ],
+  [
+    "pyodide.asm.js",
+    "sha384-Pi2F19KmmsPcmyfqO+9VXOJr0ADDi2/PvUaBFCJPSycHUCUy8bXDSR/GfX4NordU",
+  ],
+  [
+    "pyodide.asm.wasm",
+    "sha384-rRGENAGMVMFqlUlfKUom/hKaYCJZyq9ngvA4jOJccxdyU6KLcMck5Q+1KpnBebBG",
+  ],
+  [
+    "pyodide-lock.json",
+    "sha384-DCVAOT1rHrDaFvFCTQlMo+NleRy6fiFfOkr722NmRY6gGCBHNXGU/T2WuVfd3puD",
+  ],
+  [
+    "python_stdlib.zip",
+    "sha384-7EP6Q5xL4RBy8eutll4FI8QhZFCaWZ7doJVB3in/RyAHndWblbCpTBYHUfdz4+Tb",
+  ],
+]);
+
 export const MAX_TEXT_LENGTH = 1024 * 1024;
 export const MAX_FIGURES = 20;
 export const MAX_FIGURE_BYTES = 16 * 1024 * 1024;
