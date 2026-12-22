@@ -173,6 +173,10 @@ pub fn run_envelope_args(binary_path: &str, limits: RunLimits) -> Vec<String> {
             &format!("memory-reservation={}", WASM_MEMORY_RESERVATION),
             "-O",
             &format!("memory-guard-size={}", WASM_MEMORY_GUARD),
+            // Otherwise wasmtime starts one compiler thread per host CPU, which
+            // does not fit in the memory limit on machines with many of them.
+            "-C",
+            "parallel-compilation=n",
             "/app/main.wasm",
         ] {
             args.push(arg.into());
@@ -450,6 +454,11 @@ async fn run_command(mut cmd: Command, stdin: Option<&str>, wall_ms: u64) -> Run
     }
 }
 
+/// Directory where a session keeps its Cargo project and saved modules.
+pub fn session_dir(safe_session: &str) -> PathBuf {
+    PathBuf::from(format!("files/{safe_session}"))
+}
+
 pub async fn setup_user_env(ip_safe: &str) -> PathBuf {
     let user_dir = format!("files/{}", ip_safe);
     let src_dir = format!("{}/src", user_dir);
@@ -488,24 +497,45 @@ pub async fn setup_user_env(ip_safe: &str) -> PathBuf {
     PathBuf::from(user_dir)
 }
 
+pub const LOG_DIR: &str = "logs";
+
+/// Bytes of source code kept in each record. Longer code is cut, with a note.
+pub const LOG_CODE_LIMIT: usize = 64 * 1024;
+
+const LOG_USER_AGENT_LIMIT: usize = 512;
+
+fn cut(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}
+
 pub async fn register_log(
     code: &str,
-    safe_ip: &str,
-    real_ip: &str,
+    safe_session: &str,
+    ip: &str,
     user_agent: &str,
 ) -> std::io::Result<()> {
-    let log_dir = "logs";
+    write_log(Path::new(LOG_DIR), code, safe_session, ip, user_agent)
+}
 
-    if !Path::new(log_dir).exists() {
-        fs::create_dir(log_dir)?;
-    }
-
-    if !Path::new(&format!("{}/{}", log_dir, safe_ip)).exists() {
-        fs::create_dir(format!("{}/{}", log_dir, safe_ip))?;
-    }
+fn write_log(
+    root: &Path,
+    code: &str,
+    safe_session: &str,
+    ip: &str,
+    user_agent: &str,
+) -> std::io::Result<()> {
+    let session_dir = root.join(safe_session);
+    fs::create_dir_all(&session_dir)?;
 
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
-    let file_path = format!("{}/{}/{}.log", log_dir, safe_ip, timestamp);
+    let file_path = session_dir.join(format!("{timestamp}.log"));
+
+    let kept = cut(code, LOG_CODE_LIMIT);
+    let note = if kept.len() < code.len() {
+        format!("\n[truncated: {} bytes received]", code.len())
+    } else {
+        String::new()
+    };
 
     let log_content = format!(
         "--- REQUEST AT {} ---\n\
@@ -513,8 +543,12 @@ pub async fn register_log(
          USER-AGENT: {}\n\
          ---------------------------\n\
          CODE RECEIVED:\n\n\
-         {}\n",
-        timestamp, real_ip, user_agent, code
+         {}{}\n",
+        timestamp,
+        ip,
+        cut(user_agent, LOG_USER_AGENT_LIMIT),
+        kept,
+        note
     );
 
     let mut file = OpenOptions::new()
@@ -527,6 +561,35 @@ pub async fn register_log(
     Ok(())
 }
 
+/// Space a file takes on disk: many tiny files cost far more than their length.
+pub fn file_disk_size(metadata: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.len().max(metadata.blocks() * 512)
+    }
+    #[cfg(not(unix))]
+    metadata.len()
+}
+
+/// Space taken by everything under `path`, without following links.
+pub fn disk_usage(path: &Path) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !metadata.is_dir() {
+        return file_disk_size(&metadata);
+    }
+    fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| disk_usage(&entry.path()))
+        .sum()
+}
+
+#[cfg(test)]
+mod log_tests;
 #[cfg(all(test, unix))]
 mod run_limits_tests;
 
@@ -614,6 +677,28 @@ mod tests {
             64 * 1024 * 1024,
             "the reservation must fit inside the run envelope's prlimit --as"
         );
+    }
+
+    #[test]
+    fn wasmtime_threads_do_not_grow_with_the_host_cpus() {
+        let args = run_envelope_args("/app/prog.wasm", RunLimits::default());
+
+        let run = args.iter().position(|a| a == "run").expect("run");
+        let module = args
+            .iter()
+            .rposition(|a| a == "/app/main.wasm")
+            .expect("module");
+        let option = args
+            .iter()
+            .position(|a| a == "parallel-compilation=n")
+            .expect("parallel compilation must be off");
+
+        assert_eq!(args[option - 1], "-C");
+        assert!(
+            run < option && option < module,
+            "after the module it would be an argument of the program: {args:?}"
+        );
+        assert_eq!(module, args.len() - 1, "{args:?}");
     }
 
     #[test]

@@ -60,7 +60,7 @@ flowchart TD
 
 | Camada | Mecanismo | Para que serve | Onde |
 |---|---|---|---|
-| 0 | requisição autenticada, permissão `notebook.blocks.<lang>.execute`, rate limit por linguagem | ninguém executa anonimamente, e uma origem não inunda a fila | `src/http/mod.rs`, `src/routes/run_rust.rs` |
+| 0 | requisição autenticada, permissão `notebook.blocks.<lang>.execute`, rate limit por conta | ninguém executa anonimamente, e uma conta não inunda a fila | `src/http/mod.rs`, `src/routes/run_rust.rs` |
 | 1 | blocklist de tokens, imports e módulos, `#![forbid(unsafe_code)]` prefixado ao Rust | barrar o óbvio antes de gastar CPU com ele | `src/sec/mod.rs` |
 | 2 | workspace derivado do usuário + notebook | uma submissão não lê nem sobrescreve o arquivo de outra, e o cliente não escolhe o caminho | `src/http/mod.rs`, `src/executor/mod.rs` |
 | 3 | `bwrap` em volta do build, com `prlimit`, ambiente limpo e watchdog de parede | o próprio compilador executa código (build scripts, macros) — no Rust isso acontece sem rede e com rootfs read-only | `src/executor/sandbox.rs` |
@@ -71,7 +71,7 @@ flowchart TD
 | 8 | `setpgid` + timeout de parede + `kill -9 -PGID` | loop infinito, ou processo que gera filhos, morre mesmo assim | `src/file/mod.rs` |
 
 Toda rota de execução — `/api/run*` além das submissões de juiz e de desafio — passa pelo mesmo
-semáforo (`JUDGE_CONCURRENCY`, padrão 2), para que uma rajada não tome a máquina inteira.
+semáforo (`JUDGE_CONCURRENCY`, padrão 2), para que uma rajada não tome a máquina inteira. Uma conta usa no máximo metade das vagas.
 
 Nenhuma camada aqui é confiável sozinha. A camada 1 é um filtro, não uma prova: ela lê texto de
 código, então uma submissão determinada passa por ela (caminho de import de Go com escape,

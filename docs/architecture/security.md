@@ -30,10 +30,18 @@ distinto:
 | `POST /user/login` | força bruta de credencial |
 | `POST /user/forgot-password` | enumeração de e-mail cadastrado + custo de envio via `lettre` |
 | Convite de time | spam de e-mail |
-| Judge de challenge | custo de CPU (compilação + execução) |
+| `/run`, `/run/{go,cpp,zig}`, amostras e submissões de challenge | custo de CPU (compilação + execução) |
 
-O `judge_semaphore` já existente limita **concorrência**, não **taxa** — os dois mecanismos são
-complementares, não substitutos.
+As rotas de execução contam por **conta**, não por IP: 60 por minuto somando todas elas
+(`EXECUTION_USER`). Contas atrás do mesmo IP não se bloqueiam, e trocar de IP não dá cota nova. O valor
+é a soma das seis cotas de 10 por minuto que antes valiam por IP e rota, então nenhuma conta ficou com
+menos. Sem conta válida, continua a cota de 10 por minuto por IP e rota (`JUDGE`).
+
+Taxa e **concorrência** são complementares. Uma conta pode ter até 20 execuções rodando ou na fila;
+acima disso a resposta é o mesmo 429 com `Retry-After` ([sandbox.md](sandbox.md)).
+
+O IP é sempre o da conexão, no rate limit e nos logs de execução. `X-Forwarded-For` não é lido: quem
+escreve o cabeçalho é o cliente. Atrás de um proxy reverso, o IP visto é o do proxy.
 
 ## Erro de infraestrutura nunca vaza no 500 🔴
 

@@ -63,6 +63,9 @@ tabela; os `.env.example` são o template a copiar.
 | `WASMTIME_PATH` | pública | não | caminho do binário `wasmtime`, default resolve do `PATH` do sistema |
 | `GO_PATH` / `ZIG_PATH` / `CPP_PATH` | pública | não | caminho dos compiladores, default resolve do sistema |
 | `ZEILE_BUILD_CACHE` | pública | não (default `files/.build-cache`) | cache de compilação Go/Zig montado read-write no sandbox, compartilhado entre sessões — sem ele, cada sessão recompila a stdlib |
+| `ZEILE_BUILD_CACHE_MAX_MB` | pública | não (default 2048) | teto do cache de compilação, em MiB; vale também fora de `files/` ([sandbox.md](sandbox.md)) |
+| `JUDGE_CONCURRENCY` | pública | não (default 2) | execuções simultâneas no servidor inteiro; uma conta usa no máximo metade, e pelo menos uma |
+| `JUDGE_EVALUATION_LIMIT_SECS` | pública | não (default 1500) | tempo total para avaliar uma submissão, com compilação e todos os casos ([sandbox.md](sandbox.md)) |
 
 ### Testes
 
@@ -79,6 +82,7 @@ tabela; os `.env.example` são o template a copiar.
 | `PRESENCE_FLUSH_MS` | pública | não (default 200) | intervalo de broadcast de presence; menor = cursor mais suave, mais CPU |
 | `CHECKPOINT_SECS` | pública | não (default 60) | intervalo de persistência de notebook ativo — `AutoCommit::save()` completo por documento sujo |
 | `ZEILE_LOG_RETENTION_DAYS` | pública | não (default 3) | retenção dos logs por execução em `logs/` |
+| `ZEILE_LOG_MAX_MB` | pública | não (default 512) | teto de todos os arquivos de `logs/` somados, em MiB; os mais antigos saem primeiro |
 | `ZEILE_RATE_LIMIT_OFF` | pública | não (default `false`) | desliga o teto global de requisições — só para teste de carga |
 | `ZEILE_METRICS_TOKEN` | secreta | não | token para `GET /api/metrics` fora do loopback, via header `x-zeile-metrics-token`; sem ele só loopback e admin |
 
