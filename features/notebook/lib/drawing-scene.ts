@@ -23,13 +23,33 @@ function stableStringify(value: unknown): string {
     .join(",")}}`;
 }
 
+// Element types that load a page of their own as soon as they are drawn.
+const EMBEDDED_PAGE_TYPES = new Set<unknown>([
+  "iframe",
+  "embeddable",
+  "magicframe",
+]);
+
+function isAllowedElement(element: unknown): boolean {
+  if (typeof element !== "object" || element === null) return false;
+  return !EMBEDDED_PAGE_TYPES.has((element as { type?: unknown }).type);
+}
+
+// Returns the input itself when nothing is dropped, so callers can compare
+// lengths to know whether the scene had embedded pages.
+export function withoutEmbeddedPages<T>(elements: readonly T[]): readonly T[] {
+  return elements.every(isAllowedElement)
+    ? elements
+    : elements.filter(isAllowedElement);
+}
+
 export function readSceneElements(
   doc: Notebook | null,
   blockId: string,
 ): DrawingElement[] {
   const block = doc?.blocks?.find((b) => b.id === blockId);
   const elements = block?.scene?.elements;
-  return elements ? (Object.values(elements) as DrawingElement[]) : [];
+  return elements ? [...withoutEmbeddedPages(Object.values(elements))] : [];
 }
 
 export function writeSceneElements(
@@ -42,11 +62,12 @@ export function writeSceneElements(
   if (!block.scene) block.scene = { elements: {} };
   const scene = block.scene.elements;
 
-  const incoming = new Set(elements.map((e) => e.id));
+  const allowed = withoutEmbeddedPages(elements);
+  const incoming = new Set(allowed.map((e) => e.id));
   for (const id of Object.keys(scene)) {
     if (!incoming.has(id)) delete scene[id];
   }
-  for (const el of elements) {
+  for (const el of allowed) {
     const cur = scene[el.id];
     // Only rewrites when the content (excluding volatile fields) changes, to
     // avoid broadcasting version bumps without a real change.

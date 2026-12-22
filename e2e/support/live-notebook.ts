@@ -1,5 +1,5 @@
 import * as Automerge from "@automerge/automerge";
-import type { BrowserContext } from "@playwright/test";
+import type { BrowserContext, WebSocketRoute } from "@playwright/test";
 import type { Block } from "../../types/block-types";
 import type { Api } from "./api";
 
@@ -16,6 +16,8 @@ export class LiveNotebook {
   readonly id = NOTEBOOK_ID;
   readonly path = `/pt-br/notebook/${NOTEBOOK_ID}`;
   private doc: Automerge.Doc<NotebookDoc>;
+  /** One entry per open page. */
+  private readonly peers = new Map<WebSocketRoute, Automerge.SyncState>();
 
   constructor(blocks: Block[]) {
     this.doc = Automerge.from<NotebookDoc>({ title: NOTEBOOK_TITLE, blocks });
@@ -27,6 +29,17 @@ export class LiveNotebook {
 
   block(id: string): Block | undefined {
     return this.blocks.find((block) => block.id === id);
+  }
+
+  /** How many changes the open pages made to the notebook. */
+  get writes(): number {
+    return Automerge.getAllChanges(this.doc).length - 1;
+  }
+
+  private sendPending(socket: WebSocketRoute, state: Automerge.SyncState) {
+    const [next, message] = Automerge.generateSyncMessage(this.doc, state);
+    this.peers.set(socket, next);
+    if (message) socket.send(Buffer.from(message));
   }
 
   async install(context: BrowserContext, api: Api) {
@@ -51,20 +64,24 @@ export class LiveNotebook {
     await context.routeWebSocket(
       `**/api/notebook/ws/combined/${this.id}`,
       (socket) => {
-        let sync = Automerge.initSyncState();
+        this.peers.set(socket, Automerge.initSyncState());
+        socket.onClose(() => this.peers.delete(socket));
 
         socket.onMessage((message) => {
-          if (typeof message === "string") return;
+          const state = this.peers.get(socket);
+          if (typeof message === "string" || !state) return;
 
-          [this.doc, sync] = Automerge.receiveSyncMessage(
+          const [doc, received] = Automerge.receiveSyncMessage(
             this.doc,
-            sync,
+            state,
             new Uint8Array(message),
           );
+          this.doc = doc;
+          this.peers.set(socket, received);
 
-          const [next, reply] = Automerge.generateSyncMessage(this.doc, sync);
-          sync = next;
-          if (reply) socket.send(Buffer.from(reply));
+          for (const [peer, peerState] of this.peers) {
+            this.sendPending(peer, peerState);
+          }
         });
       },
     );
