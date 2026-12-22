@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { Block } from "../types/block-types";
 import type { ExternalNetwork } from "./support/network";
 import { blockOf, expect, test } from "./support/test";
@@ -21,6 +21,14 @@ function watchImage(page: Page, network: ExternalNetwork): string[] {
     if (request.url() === IMAGE) requests.push(request.url());
   });
   return requests;
+}
+
+const LOAD_LABEL = "Foto · Carregar imagem de images.test";
+
+// The text block itself has the button role, and its name comes from its
+// content, so a role query would match both.
+function loadButton(page: Page, block: Block): Locator {
+  return blockOf(page, block).locator("button", { hasText: LOAD_LABEL });
 }
 
 test("imagem do próprio app aparece sem clique", async ({
@@ -48,12 +56,13 @@ test("imagem de outra origem só é buscada depois do clique", async ({
   const block = text(`# Título\n\n![Foto](${IMAGE})`);
   await openNotebook(block);
 
-  const button = blockOf(page, block).getByRole("button", {
-    name: "Foto · Carregar imagem de images.test",
-  });
-  await expect(button).toBeVisible();
+  await expect(blockOf(page, block).locator("h1")).toBeVisible();
   await page.waitForTimeout(1000);
   expect(requests).toEqual([]);
+
+  const button = loadButton(page, block);
+  await expect(button).toBeVisible();
+  await expect(button).toHaveAccessibleName(LOAD_LABEL);
 
   await button.click();
 
@@ -78,9 +87,7 @@ for (const key of ["Enter", "Space"]) {
     const block = text(`![Foto](${IMAGE})`);
     await openNotebook(block);
 
-    const button = blockOf(page, block).getByRole("button", {
-      name: "Foto · Carregar imagem de images.test",
-    });
+    const button = loadButton(page, block);
     await button.focus();
     await page.keyboard.press(key);
 
@@ -100,9 +107,7 @@ test("carregar uma imagem dentro de um link não abre o link", async ({
   const block = text(`[![Foto](${IMAGE})](${target})`);
   const notebook = await openNotebook(block);
 
-  await blockOf(page, block)
-    .getByRole("button", { name: "Foto · Carregar imagem de images.test" })
-    .click();
+  await loadButton(page, block).click();
 
   await expect(
     blockOf(page, block).locator(`a[href="${target}"] img[alt="Foto"]`),
