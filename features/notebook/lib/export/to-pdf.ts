@@ -277,7 +277,9 @@ async function renderImageBlock(ctx: Ctx, notebook: Notebook, block: Block) {
     const node = blockNode(block.id);
     if (!node) return;
     const target =
-      node.querySelector<HTMLElement>("svg, canvas, .react-flow") ?? node;
+      node.querySelector<HTMLElement>(".typst-preview svg") ??
+      node.querySelector<HTMLElement>("svg, canvas, .react-flow") ??
+      node;
     const { toCanvas } = await import("html-to-image");
     const canvas = await toCanvas(target, {
       pixelRatio: 2,
