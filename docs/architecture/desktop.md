@@ -6,7 +6,7 @@ ainda não tinha decisão — assinatura, dependência de sistema por distro e v
 
 ## Matriz de capacidade como fonte única 🔴 (Q104, já implementado)
 
-`GET /capabilities` (`controllers/execution_capabilities.rs`, `executor/capabilities.rs:117`) é
+`GET /capabilities` (`controllers/execution_capabilities.rs`, `executor/capabilities.rs`) é
 quem decide o que o backend sabe executar, por linguagem — nunca uma heurística de plataforma no
 cliente. `useExecutionCapabilities` cruza essa resposta com a permissão de bloco no frontend, e
 falha aberta (bloco desabilitado) se o endpoint não responder. Todo bloco executável novo (nova

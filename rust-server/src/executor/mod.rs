@@ -5,7 +5,7 @@ use utoipa::ToSchema;
 
 use crate::executor::failure::CompileFailure;
 use crate::executor::sandbox::{CompileSandbox, CompilerOutput};
-use crate::executor::toolchain::{configured, go_root, locate, locate_real};
+use crate::executor::toolchain::{cpp_compiler, go_compiler, go_root, zig_compiler};
 use crate::executor::workspace::{CompiledProgram, Workspace};
 use crate::file::{RunLimits, RunOutcome, run_safe_bin, session_dir, setup_user_env};
 use crate::sec::ast::rust::verify_rust_ast;
@@ -166,17 +166,30 @@ pub fn project_absolute_path(project_path: &Path) -> String {
         .to_string()
 }
 
+fn home_dir() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/root".to_string())
+}
+
+fn cargo_dir() -> String {
+    std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", home_dir()))
+}
+
+/// `PATH` a Rust compilation sees, which is where `cargo` has to be.
+fn rust_search_path() -> String {
+    format!("{}/bin:/usr/bin:/bin", cargo_dir())
+}
+
 pub fn sandbox_rust(abs_project_path: String) -> CompileSandbox {
-    let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+    let home_dir = home_dir();
     let rustup_dir =
         std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{}/.rustup", home_dir));
-    let cargo_dir = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", home_dir));
+    let cargo_dir = cargo_dir();
 
     CompileSandbox::new(abs_project_path)
         .with_toolchain(rustup_dir.clone())
         .with_toolchain(cargo_dir.clone())
         .with_env("HOME", home_dir)
-        .with_env("PATH", format!("{}/bin:/usr/bin:/bin", cargo_dir))
+        .with_env("PATH", rust_search_path())
         .with_env("RUSTUP_HOME", rustup_dir)
         .with_env("CARGO_HOME", cargo_dir)
 }
@@ -304,7 +317,7 @@ async fn compile_go(code: &str, safe_session: &str) -> Result<CompiledProgram, C
     let workspace = Workspace::create("go", safe_session)?;
     workspace.write("main.go", code).await?;
 
-    let go_path = locate_real(&configured("GO_PATH", "go"));
+    let go_path = go_compiler();
     let mut sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&go_path)
         .with_shared_cache();
@@ -381,7 +394,7 @@ async fn compile_cpp(code: &str, safe_session: &str) -> Result<CompiledProgram, 
         .write("baseline.cpp", &header_baseline_source(code))
         .await?;
 
-    let cpp_path = locate(&configured("CPP_PATH", "clang++"));
+    let cpp_path = cpp_compiler();
     let sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&cpp_path)
         .with_shared_budget(CPP_COMPILE_LIMITS);
@@ -427,7 +440,7 @@ async fn compile_zig(code: &str, safe_session: &str) -> Result<CompiledProgram, 
     let workspace = Workspace::create("zig", safe_session)?;
     workspace.write("main.zig", code).await?;
 
-    let zig_path = locate_real(&configured("ZIG_PATH", "zig"));
+    let zig_path = zig_compiler();
     let sandbox = CompileSandbox::new(workspace.absolute()?)
         .with_compiler(&zig_path)
         .with_shared_cache();
