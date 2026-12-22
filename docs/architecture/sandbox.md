@@ -116,12 +116,21 @@ A neutralização adicional de `window.parent` (`Object.defineProperty(window, '
 () => undefined })`, `tsx-sandbox.ts:69`) continua existindo como defesa em profundidade, não
 como substituto do atributo correto.
 
-## Rede: `esm.sh` no importmap do TSX é um gap conhecido, não fechado ⚪
+## Arquivos externos: do app, ou com versão e conteúdo conferidos 🔴
 
-`tsx-sandbox.ts:58-59` resolve `react`/`react-dom` via CDN em runtime, dentro do próprio
-`iframeHtml`. Isso é rede irrestrita para o preview de TSX — fora do escopo desta etapa (nenhuma
-Q fecha isso), mas registrado aqui para não ficar invisível: qualquer decisão futura de travar
-o `sandbox.md` mais a fundo revisita este ponto primeiro.
+Um arquivo de CDN sem versão muda sozinho e quebra o bloco sem que o CI perceba. Por isso:
+
+| Arquivo | De onde vem |
+|---|---|
+| Motor do SQL (`sql.js`), Babel e React 18 do TSX, bundle e renderizador do Typst | pacote npm, emitido pelo build e servido pelo app |
+| Compilador do Typst (28 MB) | jsDelivr, com `integrity` (`typst-worker.ts`) |
+| Pyodide | jsDelivr, com `integrity` nos arquivos de base (`python-protocol.ts`); os pacotes são conferidos pelos hashes de `pyodide-lock.json` |
+| Fontes do Typst e do Excalidraw | CDN, no endereço com versão que cada pacote traz; sem `integrity` |
+| Prévia do modo Sandpack | página de `codesandbox.io`, em iframe de outra origem |
+
+`lib/sandbox/isolation-guard.test.ts` falha se o código trouxer um endereço sem versão exata, uma
+versão diferente da instalada ou um hash que não bate com o pacote. O React do TSX é baixado pela página
+e escrito dentro do iframe: pela origem opaca, o iframe não é atendido pelo service worker.
 
 ## Rede: o Python acessa a internet, sem a sessão ⚪
 
@@ -141,7 +150,7 @@ resposta seja "não se aplica, e é por isso":
 | Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Python: 60 s, ambiente recriado (Q113). SQL e Typst: 60 s, Worker recriado. TSX: **gap conhecido** |
 | Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | Python: 1 MiB, com aviso de corte. SQL: 10.000 linhas, com aviso. Typst: prévia limitada. TSX: **gap aceito** — a saída fica na aba do próprio usuário |
 | Memória | `prlimit --as` | **Gap aceito** — Worker não impõe teto de heap do V8/WASM; dano fica local à aba do próprio usuário |
-| Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — `esm.sh` no importmap do TSX (acima); Python com rede livre e sem a sessão (acima) |
+| Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — Python e TSX com rede livre e sem a sessão (acima) |
 | Filesystem | `bwrap` com bind read-only, workspace isolado por sessão | Não se aplica — não há filesystem real no navegador |
 | Isolamento de processo | `--unshare-all --die-with-parent --new-session` | iframe `sandbox="allow-scripts"` (sem `allow-same-origin`, Q114) + Worker. SQL e Typst: só Worker, sem código JavaScript do usuário |
 
@@ -151,8 +160,8 @@ resposta seja "não se aplica, e é por isso":
   registrar o equivalente do lado cliente, mesmo que seja "gap aceito".
 - Novo bloco executável no cliente (linguagem nova via WASM, por exemplo) ⇒ entra na mesma
   auditoria de Worker + timeout do Q113 antes de sair de protótipo.
-- Import de CDN novo em qualquer sandbox de cliente ⇒ mesmo tratamento do gap de `esm.sh`
-  documentado aqui — não adicionar silenciosamente.
+- Arquivo externo novo em qualquer sandbox de cliente ⇒ prefira o pacote npm servido pelo app. Se não
+  couber, versão exata, `integrity`, a tabela acima e a política em `lib/security-headers.mjs`.
 - Atributo `sandbox` de iframe tocado em qualquer bloco ⇒ o teste de guarda do Q114 precisa
   continuar cobrindo esse iframe, não só o do TSX.
 - Versão do Typst muda em `lib/sandbox/typst-worker.ts` ⇒ compare o SVG novo com a lista de
