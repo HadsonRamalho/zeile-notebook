@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ScrollProgress } from "@/components/ui/scroll-progress";
 import { useAuth } from "@/context/auth-context";
+import initialCode from "@/contracts/initial-code.json";
 import { useAutomergeSync } from "@/features/notebook/hooks/use-automerge-sync";
 import { usePresence } from "@/features/notebook/hooks/use-presence";
 import { useBlockAnchor } from "@/features/notebook/lib/notebook-anchor";
@@ -664,16 +665,7 @@ export default function RustInteractivePage({
 }
 
 function getInitialCode(language: Language): string {
-  const templates: Record<Language, string> = {
-    rust: '// Escreva seu código Rust aqui :))\nfn main() {\n    println!("Olá mundo!");\n}',
-    typescript:
-      "export default function App() {\n  return <h1>Olá React!</h1>\n}",
-    python: 'import math \nprint(f"O valor de PI é {math.pi}")',
-    go: 'package main\nimport "fmt"\nfunc main() {\n\tfmt.Println("Hello, Go!")\n}',
-    cpp: '#include <iostream>\n\nusing namespace std;\n\nint main(){\n\tcout << "Olá!" << endl;\n\treturn 0;\n}',
-    zig: 'const std = @import("std");\n\npub fn main() !void {\n    const stdout = std.io.getStdOut().writer();\n    try stdout.print("Hello, {s}!\\n", .{"Zig"});\n}',
-    generic: "",
-  };
+  const templates: Record<Language, string> = initialCode;
 
   return templates[language] ?? templates.python;
 }

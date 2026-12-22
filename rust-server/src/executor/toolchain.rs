@@ -17,7 +17,7 @@ pub fn locate(program: &str) -> String {
     )
 }
 
-fn locate_in(program: &str, search_path: &std::ffi::OsStr) -> String {
+pub fn locate_in(program: &str, search_path: &std::ffi::OsStr) -> String {
     if Path::new(program).components().count() > 1 {
         return std::path::absolute(program)
             .map(|p| p.to_string_lossy().to_string())
@@ -40,6 +40,18 @@ pub fn locate_real(program: &str) -> String {
     std::fs::canonicalize(&located)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or(located)
+}
+
+pub fn go_compiler() -> String {
+    locate_real(&configured("GO_PATH", "go"))
+}
+
+pub fn cpp_compiler() -> String {
+    locate(&configured("CPP_PATH", "clang++"))
+}
+
+pub fn zig_compiler() -> String {
+    locate_real(&configured("ZIG_PATH", "zig"))
 }
 
 /// `GOROOT` of a Go binary living outside `/usr`, which the sandbox already mounts.
