@@ -70,6 +70,7 @@ test("requisição feita pelo Python não leva os cookies do app", async ({
   context,
   api,
   appOrigin,
+  policy,
 }) => {
   const received: IncomingHttpHeaders[] = [];
   const server = createServer((request, response) => {
@@ -84,6 +85,7 @@ test("requisição feita pelo Python não leva os cookies do app", async ({
   await new Promise<void>((resolve) => server.listen(0, resolve));
   // Cookies ignore the port, so this server shares them with the app.
   const url = `http://localhost:${(server.address() as AddressInfo).port}/`;
+  policy.expect(url);
 
   try {
     await context.route(`${url}**`, (route) => route.continue());
