@@ -2,6 +2,7 @@ pub mod controller;
 pub mod dto;
 pub mod entity;
 pub mod judge;
+pub mod recovery;
 pub mod repository;
 pub mod service;
 

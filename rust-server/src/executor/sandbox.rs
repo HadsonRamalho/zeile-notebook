@@ -6,25 +6,13 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use super::cache::SharedCache;
 use super::failure::CompileFailure;
 use crate::file::{RunLimits, internal_prlimit_args};
 
 pub const MOUNT_POINT: &str = "/app";
 
 pub const CACHE_MOUNT: &str = "/cache";
-
-const DEFAULT_CACHE_DIR: &str = "files/.build-cache";
-
-pub fn shared_cache_dir() -> Option<String> {
-    let dir = std::env::var("ZEILE_BUILD_CACHE").unwrap_or_else(|_| DEFAULT_CACHE_DIR.to_string());
-
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!("shared build cache unavailable at {dir}: {e}");
-        return None;
-    }
-
-    absolute_path(&dir).ok()
-}
 
 pub const COMPILE_LIMITS: RunLimits = RunLimits {
     cpu_secs: 30,
@@ -139,7 +127,7 @@ fn program_name(program: &str) -> String {
 pub struct CompileSandbox {
     pub workdir: String,
     pub toolchain: Vec<String>,
-    pub cache: Option<String>,
+    pub cache: Option<SharedCache>,
     pub env: Vec<(String, String)>,
     pub limits: RunLimits,
     pub deadline: Option<Instant>,
@@ -166,7 +154,7 @@ impl CompileSandbox {
     }
 
     pub fn with_shared_cache(mut self) -> Self {
-        self.cache = shared_cache_dir();
+        self.cache = SharedCache::open();
         self
     }
 
@@ -241,7 +229,7 @@ impl CompileSandbox {
 
         if let Some(cache) = &self.cache {
             args.push("--bind".into());
-            args.push(cache.clone());
+            args.push(cache.path.clone());
             args.push(CACHE_MOUNT.into());
         }
 
