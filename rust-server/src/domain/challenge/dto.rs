@@ -2,13 +2,18 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
-use validator::Validate;
+use validator::{Validate, ValidationError};
 
 use crate::domain::notebook::Language;
 
 use super::entity::{
     Challenge, ChallengeDifficulty, JudgeMode, Submission, SubmissionResult, TestCase,
 };
+
+fn validate_property_spec(spec: &Value) -> Result<(), ValidationError> {
+    super::service::check_property_spec(spec)
+        .map_err(|message| ValidationError::new("property_spec").with_message(message.into()))
+}
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -206,6 +211,7 @@ pub struct CreateChallengeRequest {
     pub time_limit_ms: Option<i32>,
     pub mem_limit_kb: Option<i32>,
     pub starter_code: Option<Value>,
+    #[validate(custom(function = "validate_property_spec"))]
     pub property_spec: Option<Value>,
     pub visibility: Option<String>,
     pub team_id: Option<Uuid>,
@@ -224,6 +230,7 @@ pub struct UpdateChallengeRequest {
     pub tags: Option<Vec<String>>,
     pub languages: Option<Vec<String>>,
     pub starter_code: Option<Value>,
+    #[validate(custom(function = "validate_property_spec"))]
     pub property_spec: Option<Value>,
     pub visibility: Option<String>,
 }
