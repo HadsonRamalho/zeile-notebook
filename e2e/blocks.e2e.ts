@@ -1,5 +1,4 @@
 import type { Block } from "../types/block-types";
-import { serveSqlEngine, serveTsxDependencies } from "./support/cdn";
 import { blockOf, expect, test } from "./support/test";
 
 test("texto em Markdown é exibido e editado", async ({
@@ -125,12 +124,7 @@ test("Mermaid abre um grafo já salvo pelo editor", async ({
   await expect(block).toContainText("passo");
 });
 
-test("SQL executa consultas e mostra erros", async ({
-  page,
-  network,
-  openNotebook,
-}) => {
-  serveSqlEngine(network);
+test("SQL executa consultas e mostra erros", async ({ page, openNotebook }) => {
   const query: Block = {
     id: "sql",
     title: "SQL",
@@ -162,12 +156,7 @@ test("SQL executa consultas e mostra erros", async ({
   );
 });
 
-test("TSX executa um componente interativo", async ({
-  page,
-  network,
-  openNotebook,
-}) => {
-  serveTsxDependencies(network);
+test("TSX executa um componente interativo", async ({ page, openNotebook }) => {
   const component: Block = {
     id: "tsx",
     title: "Componente_0",
@@ -193,12 +182,7 @@ export default function App() {
   await expect(button).toHaveText("cliques: 1");
 });
 
-test("TSX mostra o erro do componente", async ({
-  page,
-  network,
-  openNotebook,
-}) => {
-  serveTsxDependencies(network);
+test("TSX mostra o erro do componente", async ({ page, openNotebook }) => {
   const component: Block = {
     id: "tsx",
     title: "Componente_0",
