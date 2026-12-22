@@ -120,10 +120,13 @@ name = "app"
 version = "1.0.2"
 dependencies = [
  "flate2",
+ "hex",
+ "hmac 0.13.0",
  "junction",
  "log",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tar",
  "tauri",
  "tauri-build",
@@ -5107,6 +5110,7 @@ dependencies = [
  "futures",
  "futures-util",
  "hex",
+ "hmac 0.13.0",
  "http-body-util",
  "hyper 1.11.0",
  "jsonwebtoken",

@@ -948,5 +948,11 @@
     "creating_notebook": "Creating a new notebook...",
     "loading": "Loading",
     "loading_ellipsis": "Loading..."
+  },
+  "desktop_shell": {
+    "port_in_use_title": "Another program is using Zeile's port",
+    "port_in_use_body": "Zeile needs port {port}, but whoever answers on it is not this copy of the app. Close the other program, or the other Zeile window, and open Zeile again.",
+    "frontend_unavailable_title": "Zeile could not start",
+    "frontend_unavailable_body": "The app interface did not respond in time. Close this window and open Zeile again. If it keeps happening, reinstall the app."
   }
 }

@@ -80,7 +80,7 @@ os vê. Eles abrem o **app real**, compilado, sem backend:
 ```bash
 pnpm exec playwright install chromium firefox   # uma vez
 pnpm test:browser:build                         # compila apontando a API para o próprio app
-pnpm test:browser                               # sobe o app na porta 3100 e roda os testes
+pnpm test:browser                               # sobe o app nas portas 3100 e 3101 (esta como no desktop) e roda os testes
 ```
 
 O que `e2e/support/` oferece:
