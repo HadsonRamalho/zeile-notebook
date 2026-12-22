@@ -254,7 +254,7 @@ async fn an_admin_scrapes_the_metrics_through_a_proxy() {
 
 async fn create_team(owner: &Owner) -> (String, Vec<Value>) {
     let (status, team) = owner
-        .request("POST", "/api/team/", json!({ "name": "Test team" }))
+        .request("POST", "/api/team", json!({ "name": "Test team" }))
         .await;
     assert_eq!(status, StatusCode::OK, "{team}");
     let team_id = team["id"].as_str().expect("team id").to_string();
