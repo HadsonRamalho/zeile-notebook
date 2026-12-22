@@ -1,0 +1,96 @@
+name: Release backend
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - ".github/workflows/release-backend.yml"
+      - "rust-server/scripts/smoke_release.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-backend-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The binary links glibc dynamically: this must not be newer than the production host.
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: zeile
+          POSTGRES_PASSWORD: zeilepass
+          POSTGRES_DB: zeile_release_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - run: cargo build --release --locked -p rust-server
+
+      - id: version
+        run: echo "version=prod-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir dist
+          cp target/release/rust-server "dist/notebook-$VERSION-x86_64"
+          cd dist
+          sha256sum "notebook-$VERSION-x86_64" > SHA256SUMS
+
+      - name: Boot the packaged binary against an empty database
+        env:
+          DATABASE_URL: postgres://zeile:zeilepass@localhost:5432/zeile_release_smoke
+        run: bash rust-server/scripts/smoke_release.sh dist/notebook-*-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend
+          path: dist
+
+      # --latest=false: "latest" belongs to the desktop releases.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "API $VERSION" \
+            --notes "Binário da API gerado de $GITHUB_SHA." \
+            --latest=false
