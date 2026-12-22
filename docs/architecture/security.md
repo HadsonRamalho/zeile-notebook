@@ -7,6 +7,21 @@ recebe segredo. `GITHUB_TOKEN` (usado só para ler contagem de estrelas, zero es
 no PAT) é server-only por isso; um teste de guarda bloqueia qualquer `NEXT_PUBLIC_*` cujo nome
 sugira segredo. Tabela completa de variáveis em [env-vars.md](env-vars.md).
 
+## Cabeçalhos das páginas 🔴
+
+`lib/security-headers.mjs` define os cabeçalhos que o Next envia, no site e no desktop:
+
+- `nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` e `X-Frame-Options: SAMEORIGIN` já valem.
+  Nenhuma página do Zeile, nem a pública, pode ser incorporada por outro site.
+- A política de conteúdo (CSP) está **só em modo de relatório**: o navegador avisa o que barraria em
+  `/api/csp-report`, que registra uma linha `csp-violation` no log, com diretiva, origem e tipo de
+  página, sem caminhos completos nem parâmetros. Nada é bloqueado.
+
+Os endereços da API vêm de `NEXT_PUBLIC_*` durante o build. `script-src` não libera nenhum outro host.
+Ainda precisa de `'unsafe-inline'` (scripts de início do Next) e `'unsafe-eval'` (Python, TSX e
+Sandpack, em iframes que herdam a política da página). O service worker não recebe a política, porque repete os
+pedidos das páginas, inclusive imagens de qualquer endereço.
+
 ## CORS por ambiente 🔴
 
 Lista de origens permitidas vem de `CORS_ALLOWED_ORIGINS` (env, separado por vírgula), nunca
@@ -120,6 +135,8 @@ nova, não "sempre foi proibido".
 - `/backend` muda de nome ⇒ mude junto `vercel.json`, `next.config.mjs`, `middleware.ts` e `lib/api/site-api.ts`.
 - Rota nova que inicia, renova ou encerra sessão ⇒ entra em `SESSION_ROUTES`
   (`controllers/session_cookies.rs`), para um cookie vencido não bloquear um login novo.
+- O navegador passa a acessar um endereço novo ⇒ inclua em `lib/security-headers.mjs`; os testes de
+  navegador falham se ele faltar.
 - Rota nova que aceita payload grande (upload, import) ⇒ body limit dedicado nessa rota
   específica, nunca subir o limite global.
 - Rota nova de custo alto por requisição (envio de e-mail, execução de código, criação em massa)

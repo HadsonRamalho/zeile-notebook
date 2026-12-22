@@ -1,4 +1,5 @@
 import createNextIntlPlugin from "next-intl/plugin";
+import { securityHeaders } from "./lib/security-headers.mjs";
 
 // On Vercel, vercel.json forwards these calls with the proxy secret. Anywhere else,
 // without ZEILE_API_ORIGIN the page keeps the session itself.
@@ -20,6 +21,7 @@ const config = {
   output: process.env.NEXT_DESKTOP === "1" ? "standalone" : undefined,
   images: { unoptimized: true },
   rewrites: async () => siteApiRewrites(process.env),
+  headers: async () => securityHeaders(process.env),
   webpack: (config) => {
     config.experiments = {
       ...config.experiments,
