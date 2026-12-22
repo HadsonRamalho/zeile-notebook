@@ -9,7 +9,7 @@ import {
   BACKGROUND_SYNC_TAG,
   getQueuedRequests,
   removeQueuedRequest,
-} from "@/lib/background-sync";
+} from "@/lib/background-sync-queue";
 
 declare global {
   interface ServiceWorkerGlobalScope extends SerwistGlobalConfig {
