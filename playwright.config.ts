@@ -16,6 +16,8 @@ export default defineConfig({
   workers: 2,
   timeout: 60_000,
   expect: { timeout: 15_000 },
+  // Ends before the CI job does, which would discard the report.
+  ...(isCI ? { globalTimeout: 20 * 60_000 } : {}),
   reporter: isCI
     ? [["list"], ["github"], ["html", { open: "never" }]]
     : [["list"]],
