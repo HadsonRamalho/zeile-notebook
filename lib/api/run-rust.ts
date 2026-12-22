@@ -1,6 +1,6 @@
 import type { components } from "@/lib/api/generated/openapi-types";
 import type { Language, RunStatus } from "@/types/block-types";
-import { createResultApi } from "./base";
+import { ApiClientError, createResultApi, GATEWAY_TIMEOUT } from "./base";
 
 const api = createResultApi("exec-compiled");
 
@@ -55,7 +55,10 @@ export async function RunCode({
   if (result.isErr()) {
     console.error(result.error);
     setStatus("error");
-    setOutput(t("network_error"));
+    const timedOut =
+      result.error instanceof ApiClientError &&
+      result.error.code === GATEWAY_TIMEOUT;
+    setOutput(t(timedOut ? "server_timeout" : "network_error"));
     setIsRunning(false);
     return;
   }

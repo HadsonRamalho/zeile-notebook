@@ -4,6 +4,9 @@ import { getDocPages } from "@/lib/docs";
 
 const REMOTE_API = process.env.NEXT_PUBLIC_API || "http://localhost:3099/api";
 
+// The last one belongs to sessions not moved to HttpOnly cookies yet.
+const SESSION_COOKIES = ["__Host-zeile_access", "zeile_access", "auth_token"];
+
 interface NotebookSearchHit {
   id: string;
   title: string;
@@ -88,7 +91,10 @@ export async function GET(request: Request) {
   }
 
   try {
-    const token = (await cookies()).get("auth_token")?.value;
+    const jar = await cookies();
+    const token = SESSION_COOKIES.map((name) => jar.get(name)?.value).find(
+      Boolean,
+    );
 
     if (token) {
       const rustResponse = await searchNotebooks(query, token);

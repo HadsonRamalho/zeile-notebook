@@ -1,7 +1,9 @@
 // single websocket connection per notebook, shared by sync (binary) and presence
 // (text) via the /notebook/ws/combined/:id endpoint. Reconnection with backoff+jitter lives here.
 
-import { catchErrorSync } from "@catcherjs/core";
+import { catchError, catchErrorSync } from "@catcherjs/core";
+import { isSignedInByCookie, sessionReady } from "@/lib/api/cloud-session";
+import { fetchSocketTicket } from "@/lib/api/notebook-service";
 import { resolve } from "@/lib/runtime/router";
 
 export type NotebookSocketHandlers = {
@@ -25,6 +27,7 @@ type Conn = {
   reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   reconnectAttempt: number;
   disposed: boolean;
+  connecting: boolean;
 };
 
 const conns = new Map<string, Conn>();
@@ -46,8 +49,33 @@ function scheduleReconnect(notebookId: string, conn: Conn) {
   );
 }
 
-function connect(notebookId: string, conn: Conn) {
-  if (conn.disposed) return;
+/**
+ * What proves who is connecting. The server's address never sees the session
+ * cookies, so each connection takes a new ticket. `undefined` is a guest.
+ */
+async function credentialFor(
+  notebookId: string,
+  conn: Conn,
+): Promise<string[] | undefined> {
+  await sessionReady();
+
+  if (resolve("sync").session === "bearer") {
+    return conn.token.length > 0 ? ["access_token", conn.token] : undefined;
+  }
+
+  if (!isSignedInByCookie()) return undefined;
+
+  const result = await fetchSocketTicket(notebookId);
+  if (result.isOk()) return ["zeile_ticket", result.data.ticket];
+
+  // The session ended while asking. Otherwise connecting as a guest would
+  // quietly take away the user's permissions, so it is better to try again.
+  if (!isSignedInByCookie()) return undefined;
+  throw result.error;
+}
+
+async function connect(notebookId: string, conn: Conn) {
+  if (conn.disposed || conn.connecting) return;
   if (
     conn.socket?.readyState === WebSocket.OPEN ||
     conn.socket?.readyState === WebSocket.CONNECTING
@@ -61,8 +89,16 @@ function connect(notebookId: string, conn: Conn) {
     return;
   }
 
-  const protocols =
-    conn.token.length > 0 ? ["access_token", conn.token] : undefined;
+  conn.connecting = true;
+  const credential = await catchError(credentialFor(notebookId, conn));
+  conn.connecting = false;
+
+  if (conn.disposed) return;
+  if (credential.isErr()) {
+    scheduleReconnect(notebookId, conn);
+    return;
+  }
+  const protocols = credential.data;
 
   const socketResult = catchErrorSync(() => new WebSocket(url, protocols));
   if (socketResult.isErr()) {
@@ -110,6 +146,7 @@ export function subscribeNotebookSocket(
       reconnectTimer: undefined,
       reconnectAttempt: 0,
       disposed: false,
+      connecting: false,
     };
     conns.set(notebookId, conn);
     connect(notebookId, conn);
