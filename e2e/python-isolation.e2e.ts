@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import type { Block } from "../types/block-types";
 import { servePyodide } from "./support/cdn";
 import { LiveNotebook } from "./support/live-notebook";
+import { signInWithExpiredAccess } from "./support/session";
 import { blockOf, expect, test } from "./support/test";
 
 const PYTHON_FRAME = 'iframe[title="Python"]';
@@ -67,7 +68,8 @@ for expression in [
 test("requisição feita pelo Python não leva os cookies do app", async ({
   page,
   context,
-  openNotebook,
+  api,
+  appOrigin,
 }) => {
   const received: IncomingHttpHeaders[] = [];
   const server = createServer((request, response) => {
@@ -94,13 +96,28 @@ options = to_js({"credentials": "include"}, dict_converter=js.Object.fromEntries
 response = await js.fetch("${url}", options)
 print(await response.text())`,
     );
-    await openNotebook(request);
-    await page.evaluate(async (target) => {
-      // biome-ignore lint/suspicious/noDocumentCookie: the app writes its cookies through this same API
-      document.cookie = "sample=1; path=/";
-      await fetch(target, { credentials: "include" });
-    }, url);
-    expect(received.at(-1)?.cookie).toContain("sample=1");
+    // Renewing the session makes the app itself write the cookies.
+    api.on("POST", "/user/refresh", () => ({
+      body: {
+        accessToken: "new-access-token",
+        refreshToken: "new-refresh-token",
+        expiresInSecs: 900,
+      },
+    }));
+    const notebook = new LiveNotebook([request]);
+    await notebook.install(context, api);
+    await signInWithExpiredAccess(context, appOrigin);
+    await page.goto(notebook.path);
+    await expect(blockOf(page, request)).toBeVisible();
+
+    await page.evaluate(
+      (target) => fetch(target, { credentials: "include" }).then(() => null),
+      url,
+    );
+    expect(received.at(-1)?.cookie).toContain("auth_token=new-access-token");
+    expect(received.at(-1)?.cookie).toContain(
+      "refresh_token=new-refresh-token",
+    );
 
     await run(page, request);
     await expect(output(page, request)).toHaveText("recebido\n");
