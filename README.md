@@ -60,7 +60,7 @@ flowchart TD
 
 | Layer | Mechanism | What it is there for | Where |
 |---|---|---|---|
-| 0 | authenticated request, `notebook.blocks.<lang>.execute` permission, per-language rate limit | nobody executes anonymously, and one origin cannot flood the queue | `src/http/mod.rs`, `src/routes/run_rust.rs` |
+| 0 | authenticated request, `notebook.blocks.<lang>.execute` permission, per-account rate limit | nobody executes anonymously, and one account cannot flood the queue | `src/http/mod.rs`, `src/routes/run_rust.rs` |
 | 1 | token, import and module blocklist, `#![forbid(unsafe_code)]` prepended to Rust | stop the obvious before spending CPU on it | `src/sec/mod.rs` |
 | 2 | workspace derived from user + notebook | one submission cannot read or overwrite another's files, and the client does not choose the path | `src/http/mod.rs`, `src/executor/mod.rs` |
 | 3 | `bwrap` around the build, with `prlimit`, a cleared environment and a wall-clock watchdog | the compiler itself runs code (build scripts, macros) — for Rust that happens with no network and a read-only rootfs | `src/executor/sandbox.rs` |
@@ -71,7 +71,7 @@ flowchart TD
 | 8 | `setpgid` + wall-clock timeout + `kill -9 -PGID` | an infinite loop, or a process that forks children, still dies | `src/file/mod.rs` |
 
 Every execution route — `/api/run*` as well as judge and challenge submissions — passes through
-the same semaphore (`JUDGE_CONCURRENCY`, default 2), so a burst cannot take the whole machine.
+the same semaphore (`JUDGE_CONCURRENCY`, default 2), so a burst cannot take the whole machine. One account uses at most half of the slots.
 
 No single layer here is trusted on its own. Layer 1 is a filter, not a proof: it reads source
 text, so a determined submission can get past it (an escaped Go import path, a C++ identifier

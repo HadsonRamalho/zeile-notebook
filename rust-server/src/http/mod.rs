@@ -2,6 +2,7 @@ use axum::extract::ConnectInfo;
 use axum::extract::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use diesel_async::AsyncPgConnection;
 use diesel_async::pooled_connection::deadpool::Pool;
 use std::net::SocketAddr;
@@ -17,13 +18,17 @@ use crate::controllers::permissions::{TargetCtx, require};
 use crate::controllers::utils::extract_module_name;
 use crate::executor::ExecStatus;
 use crate::executor::failure::CompileFailure;
+use crate::executor::in_use;
 use crate::executor::sanitize_session;
+use crate::executor::slots::{ExecutionPermit, QueueFull};
 use crate::executor::{
     compile_code, compile_rust_with_warnings, project_absolute_path, run_compiled, sandbox_rust,
 };
 use crate::file::RunLimits;
 use crate::file::register_log;
+use crate::file::session_dir;
 use crate::file::setup_user_env;
+use crate::middleware::rate_limit::client_ip;
 use crate::models::state::AppState;
 use crate::sec::ast::rust::verify_rust_ast;
 use crate::sec::verify_code;
@@ -53,12 +58,27 @@ pub fn execution_session(user_id: Uuid, notebook_id: Uuid) -> String {
     sanitize_session(&format!("u_{}_n_{}", user_id, notebook_id))
 }
 
+/// Why a run did not start. `Refused` keeps the usual 200 with a structured body.
+pub enum NotStarted {
+    Refused(CodeResponse),
+    QueueFull(QueueFull),
+}
+
+impl IntoResponse for NotStarted {
+    fn into_response(self) -> Response {
+        match self {
+            NotStarted::Refused(body) => Json(body).into_response(),
+            NotStarted::QueueFull(full) => full.into_response(),
+        }
+    }
+}
+
 async fn enforce_execute(
     pool: &Pool<AsyncPgConnection>,
     headers: &HeaderMap,
     notebook_id: Option<Uuid>,
     language: &str,
-) -> Result<String, CodeResponse> {
+) -> Result<(Uuid, String), CodeResponse> {
     let user_id = match extract_claims_from_header(headers).await {
         Ok(claims) => claims.1.id,
         Err(_) => {
@@ -88,7 +108,7 @@ async fn enforce_execute(
     };
 
     match require(pool, Some(user_id), notebook_id, &key, &target).await {
-        Ok(_) => Ok(execution_session(user_id, notebook_id)),
+        Ok(_) => Ok((user_id, execution_session(user_id, notebook_id))),
         Err(_) => Err(failure(
             ExecStatus::PermissionDenied,
             "PERMISSION_DENIED",
@@ -113,47 +133,62 @@ fn server_busy() -> CodeResponse {
     )
 }
 
+/// Everything a run needs before touching the code: permission, a slot and the
+/// record in the log. Returns the session and the slot, held while it runs.
+async fn start_execution(
+    state: &AppState,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    payload: &CodeRequest,
+    language: &str,
+) -> Result<(String, ExecutionPermit), NotStarted> {
+    if !cfg!(unix) {
+        return Err(NotStarted::Refused(unsupported_execution()));
+    }
+
+    let (user_id, safe_session) =
+        enforce_execute(&state.pool, headers, payload.notebook_id, language)
+            .await
+            .map_err(NotStarted::Refused)?;
+
+    let permit = state
+        .executions
+        .admit(user_id)
+        .map_err(NotStarted::QueueFull)?
+        .start()
+        .await
+        .ok_or_else(|| NotStarted::Refused(server_busy()))?;
+
+    let ip = client_ip(addr);
+
+    let user_agent = headers
+        .get("user-agent")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("Unknown Agent");
+
+    info!("New {} request from IP: {}", language, ip);
+
+    if let Err(e) = register_log(&payload.code, &safe_session, &ip, user_agent).await {
+        error!("File log failure: {}", e);
+    }
+
+    Ok((safe_session, permit))
+}
+
 #[utoipa::path(post, path = "/run", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
 pub async fn verify_request(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
-) -> Json<CodeResponse> {
-    if !cfg!(unix) {
-        return Json(unsupported_execution());
-    }
-    let safe_session =
-        match enforce_execute(&state.pool, &headers, payload.notebook_id, "rust").await {
-            Ok(session) => session,
-            Err(denied) => return Json(denied),
-        };
+) -> Result<Json<CodeResponse>, NotStarted> {
+    let (safe_session, _permit) = start_execution(&state, addr, &headers, &payload, "rust").await?;
 
-    let _permit = match state.judge_semaphore.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => return Json(server_busy()),
-    };
+    Ok(run_rust_block(&payload.code, &safe_session).await)
+}
 
-    let addr = addr.ip();
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or(&addr.to_string())
-        .to_string();
-
-    let user_agent = headers
-        .get("user-agent")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("Unknown Agent")
-        .to_string();
-
-    info!("New request from IP: {}", ip);
-
-    if let Err(e) = register_log(&payload.code, &safe_session, &ip, &user_agent).await {
-        error!("File log failure: {}", e);
-    }
-
-    if let Err(msg) = verify_code(&payload.code) {
+async fn run_rust_block(code: &str, safe_session: &str) -> Json<CodeResponse> {
+    if let Err(msg) = verify_code(code) {
         return Json(failure(
             ExecStatus::SecurityRejected,
             "SECURITY_REJECTED",
@@ -161,7 +196,7 @@ pub async fn verify_request(
         ));
     }
 
-    if let Err(msg) = verify_rust_ast(&payload.code) {
+    if let Err(msg) = verify_rust_ast(code) {
         return Json(failure(
             ExecStatus::SecurityRejected,
             "SECURITY_REJECTED",
@@ -169,10 +204,11 @@ pub async fn verify_request(
         ));
     }
 
-    let project_path = setup_user_env(&safe_session).await;
+    let _in_use = in_use::hold(&session_dir(safe_session));
+    let project_path = setup_user_env(safe_session).await;
     let src_path = project_path.join("src");
 
-    let module_name = extract_module_name(&payload.code);
+    let module_name = extract_module_name(code);
     let (file_name, is_main) = match module_name {
         Some(name) => (format!("{}.rs", name), false),
         None => ("main.rs".to_string(), true),
@@ -192,7 +228,7 @@ pub async fn verify_request(
     if !is_main {
         let file_path = src_path.join(&file_name);
 
-        if let Err(e) = tokio::fs::write(&file_path, &payload.code).await {
+        if let Err(e) = tokio::fs::write(&file_path, code).await {
             return Json(failure(
                 ExecStatus::Internal,
                 "FILE_WRITE_FAILED",
@@ -221,8 +257,7 @@ pub async fn verify_request(
 
     info!("Starting isolated build for session {}", safe_session);
 
-    let (bin_path, warnings) = match compile_rust_with_warnings(&payload.code, &safe_session).await
-    {
+    let (bin_path, warnings) = match compile_rust_with_warnings(code, safe_session).await {
         Ok(compiled) => compiled,
         Err(failed) => {
             let msg = failed.to_string();
@@ -334,42 +369,13 @@ async fn handle_native_block(
     addr: SocketAddr,
     headers: HeaderMap,
     payload: CodeRequest,
-) -> CodeResponse {
-    if !cfg!(unix) {
-        return unsupported_execution();
-    }
+) -> Result<Json<CodeResponse>, NotStarted> {
+    let (safe_session, _permit) =
+        start_execution(&state, addr, &headers, &payload, language.key).await?;
 
-    let safe_session =
-        match enforce_execute(&state.pool, &headers, payload.notebook_id, language.key).await {
-            Ok(session) => session,
-            Err(denied) => return denied,
-        };
-
-    let _permit = match state.judge_semaphore.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => return server_busy(),
-    };
-
-    let addr = addr.ip();
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or(&addr.to_string())
-        .to_string();
-
-    let user_agent = headers
-        .get("user-agent")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("Unknown Agent")
-        .to_string();
-
-    info!("New {} request from IP: {}", language.label, ip);
-
-    if let Err(e) = register_log(&payload.code, &safe_session, &ip, &user_agent).await {
-        error!("File log failure: {}", e);
-    }
-
-    execute_native_block(language, &payload.code, &safe_session).await
+    Ok(Json(
+        execute_native_block(language, &payload.code, &safe_session).await,
+    ))
 }
 
 #[utoipa::path(post, path = "/run/go", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
@@ -378,8 +384,8 @@ pub async fn verify_go_request(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
-) -> Json<CodeResponse> {
-    Json(handle_native_block(&GO, state, addr, headers, payload).await)
+) -> Result<Json<CodeResponse>, NotStarted> {
+    handle_native_block(&GO, state, addr, headers, payload).await
 }
 
 #[utoipa::path(post, path = "/run/cpp", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
@@ -388,8 +394,8 @@ pub async fn verify_cpp_request(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
-) -> Json<CodeResponse> {
-    Json(handle_native_block(&CPP, state, addr, headers, payload).await)
+) -> Result<Json<CodeResponse>, NotStarted> {
+    handle_native_block(&CPP, state, addr, headers, payload).await
 }
 
 #[utoipa::path(post, path = "/run/zig", request_body = CodeRequest, responses((status = OK, body = CodeResponse)))]
@@ -398,6 +404,6 @@ pub async fn verify_zig_request(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(payload): Json<CodeRequest>,
-) -> Json<CodeResponse> {
-    Json(handle_native_block(&ZIG, state, addr, headers, payload).await)
+) -> Result<Json<CodeResponse>, NotStarted> {
+    handle_native_block(&ZIG, state, addr, headers, payload).await
 }

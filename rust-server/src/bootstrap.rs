@@ -16,6 +16,11 @@ const DEFAULT_BIND_HOST: &str = "0.0.0.0";
 const DEFAULT_POOL_SIZE: usize = 10;
 const DEFAULT_JUDGE_CONCURRENCY: usize = 2;
 
+/// Fits the largest generated challenge with the default time limit even when
+/// every case times out: 200 cases x 5 s for the submission, 200 x 1 s for the
+/// reference and 2 x 120 s of compilation make 1440 s.
+const DEFAULT_EVALUATION_LIMIT_SECS: u64 = 1500;
+
 #[derive(Debug, Error)]
 pub enum BootError {
     #[error(
@@ -143,6 +148,16 @@ pub fn judge_concurrency() -> Result<usize, BootError> {
     )
 }
 
+pub fn evaluation_limit() -> Result<std::time::Duration, BootError> {
+    parse_env_number(
+        "JUDGE_EVALUATION_LIMIT_SECS",
+        DEFAULT_EVALUATION_LIMIT_SECS,
+        "an integer greater than zero",
+        |secs| *secs > 0,
+    )
+    .map(std::time::Duration::from_secs)
+}
+
 pub fn pool_size() -> Result<usize, BootError> {
     parse_env_number(
         "DATABASE_POOL_SIZE",
@@ -174,7 +189,9 @@ pub fn build_state(pool: Pool<AsyncPgConnection>) -> Result<Arc<AppState>, BootE
         pool,
         sync_registry,
         push: crate::domain::push::load_push_state(),
-        judge_semaphore: Arc::new(tokio::sync::Semaphore::new(judge_concurrency()?)),
+        executions: crate::executor::slots::ExecutionSlots::new(judge_concurrency()?),
+        evaluation_limit: evaluation_limit()?,
+        judging: Default::default(),
         sessions: Arc::new(crate::controllers::session::SessionCache::new()),
         shutdown: crate::shutdown::Shutdown::new(),
     }))
@@ -184,6 +201,13 @@ pub fn spawn_background_tasks(state: &Arc<AppState>, db_url: String) {
     until_shutdown(state, crate::controllers::utils::auto_delete_files());
 
     until_shutdown(state, crate::controllers::utils::auto_delete_logs());
+
+    until_shutdown(state, crate::controllers::utils::auto_trim_build_cache());
+
+    until_shutdown(
+        state,
+        crate::domain::challenge::recovery::keep_submissions_alive(state.clone()),
+    );
 
     until_shutdown(
         state,
