@@ -104,7 +104,8 @@ com `network.serveFile(...)` ou `network.serve(...)`. Limites atuais:
 
 **Todo teste confere a política de conteúdo.** Ele falha ao terminar se a página, um iframe ou um Worker
 fez algo que a política barraria ([security.md](security.md)). Um teste que acessa de propósito um
-endereço de fora avisa antes, com `policy.expect(url)`.
+endereço de fora avisa antes, com `policy.expect(url)`. O que um Worker faz só aparece no Chromium: o
+Playwright não intercepta os relatórios que o Firefox envia, e eles vão para o log do servidor de teste.
 
 Service workers ficam desligados, porque as requisições deles não passariam por essa regra.
 

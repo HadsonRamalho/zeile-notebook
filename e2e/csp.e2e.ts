@@ -67,8 +67,13 @@ test("toda resposta leva a política, só em modo de relatório", async ({
 test("a política acusa um endereço desconhecido na página, no Worker e no iframe", async ({
   page,
   policy,
+  browserName,
 }) => {
   const origin = "https://unknown.test";
+  // Playwright does not intercept the reports Firefox sends, the only trace of
+  // what a worker does.
+  const seen = ["frame", "page"];
+  if (browserName === "chromium") seen.push("frame-worker", "worker");
   policy.expect(origin);
   await page.goto("/pt-br/login");
 
@@ -90,11 +95,7 @@ test("a política acusa um endereço desconhecido na página, no Worker e no ifr
 
   await expect
     .poll(() => policy.all().sort())
-    .toEqual(
-      ["frame", "frame-worker", "page", "worker"].map(
-        (from) => `connect-src ${origin}/${from}`,
-      ),
-    );
+    .toEqual(seen.map((from) => `connect-src ${origin}/${from}`).sort());
 });
 
 test("SQL e TSX rodam só com arquivos do próprio app", async ({

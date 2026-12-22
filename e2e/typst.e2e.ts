@@ -227,17 +227,19 @@ test("só links comuns continuam no documento Typst", async ({
   await expect(preview(page, document).locator("script")).toHaveCount(0);
 });
 
-test("o desenho do Typst só mantém o que é permitido", async ({ page }) => {
-  const { body } = await moduleFor(
+test("o desenho do Typst só mantém o que é permitido", async ({
+  page,
+  appOrigin,
+}) => {
+  const module = await moduleFor(
     'export { sanitizeTypstSvg } from "./lib/sandbox/typst-svg.ts";',
   );
+  const url = `${appOrigin}/typst-svg.js`;
+  await page.route(url, (route) => route.fulfill(module));
   await page.goto("/pt-br/login");
   const kept = await page.evaluate(
-    async ([code, svg]) => {
-      const url = URL.createObjectURL(
-        new Blob([code ?? ""], { type: "text/javascript" }),
-      );
-      const { sanitizeTypstSvg } = (await import(url)) as {
+    async ([url, svg]) => {
+      const { sanitizeTypstSvg } = (await import(url ?? "")) as {
         sanitizeTypstSvg: (svg: string) => DocumentFragment;
       };
       const container = document.createElement("div");
@@ -247,7 +249,7 @@ test("o desenho do Typst só mantém o que é permitido", async ({ page }) => {
       return { html: container.innerHTML, ran: "ran" in window };
     },
     [
-      body.toString(),
+      url,
       `<svg onload="window.ran=1" viewBox="0 0 9 9">
         <style>.a { fill: red }</style>
         <script>window.ran=1</script>
