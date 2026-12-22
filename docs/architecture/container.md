@@ -36,6 +36,10 @@ Valem para o servidor e tudo o que ele compila e executa. Todos mudam por variá
 O limite de memória só protege o host se for menor que a RAM dele: em um host de 4 GB, use `3g`. Nesse
 caso, uma compilação muito grande pode ser interrompida por falta de memória.
 
+**Em host com mais de 4 CPUs, defina `ZEILE_CPUSET=0-3`.** O `wasmtime` abre uma thread por CPU
+visível, e com 12 CPUs os blocos Rust passam do 1 GiB que cada execução pode usar e terminam em erro.
+`ZEILE_CPU_LIMIT` não resolve, porque limita o tempo de CPU e não quantas CPUs o processo enxerga.
+
 `init: true` põe no container um processo que recolhe os filhos encerrados do `bwrap`, para que eles
 não contem no limite de processos.
 
@@ -88,7 +92,7 @@ execução e vêm antes do push para `prod`.
    `docker compose up`: a imagem antiga não funciona com o compose novo.
 3. Em host com AppArmor: `sudo bash container/install_apparmor.sh`.
 4. Compare `free -g` e `nproc` com os limites e ajuste `ZEILE_MEMORY_LIMIT` e `ZEILE_CPU_LIMIT` no
-   `.env`, se preciso.
+   `.env`, se preciso. Com mais de 4 CPUs, defina também `ZEILE_CPUSET=0-3`.
 5. Faça o deploy: push para `prod` ou execução manual do workflow. À mão, na mesma ordem dele:
 
    ```bash

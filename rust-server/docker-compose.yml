@@ -30,6 +30,7 @@ services:
     memswap_limit: ${ZEILE_MEMORY_LIMIT:-5g}
     pids_limit: ${ZEILE_PIDS_LIMIT:-2048}
     cpus: ${ZEILE_CPU_LIMIT:-2}
+    cpuset: ${ZEILE_CPUSET:-}
     volumes:
       - api_files:/app/files
 

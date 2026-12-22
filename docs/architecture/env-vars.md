@@ -74,6 +74,7 @@ Lidas pelo Docker Compose, não pelo servidor. O motivo de cada valor está em
 | `ZEILE_MEMORY_LIMIT` | pública | não (default `5g`) | memória do container, sem swap; deve ficar abaixo da RAM do host |
 | `ZEILE_CPU_LIMIT` | pública | não (default `2`) | CPUs do container; o Docker recusa valor maior que o número de CPUs do host |
 | `ZEILE_PIDS_LIMIT` | pública | não (default `2048`) | processos e threads do container |
+| `ZEILE_CPUSET` | pública | em host com mais de 4 CPUs | CPUs que o container enxerga, por exemplo `0-3`; vazio usa todas |
 
 ### Testes
 

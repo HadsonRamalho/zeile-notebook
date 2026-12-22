@@ -3,8 +3,15 @@
 // Usage: node check_config.mjs (needs `docker compose`; no daemon, no .env).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -150,23 +157,25 @@ export function dockerfileProblems(dockerfile, toolchains) {
   return problems;
 }
 
+// Works on a copy beside an empty .env: the settings must not depend on the values
+// of the machine, and Compose refuses a missing env_file.
 export function composeConfig(file) {
-  const output = execFileSync(
-    "docker",
-    [
-      "compose",
-      "--env-file",
-      "/dev/null",
-      "-f",
-      resolve(root, file),
-      "config",
-      "--format",
-      "json",
-      "--no-env-resolution",
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  return JSON.parse(output);
+  const directory = mkdtempSync(join(tmpdir(), "zeile-compose-"));
+
+  try {
+    const copy = join(directory, basename(file));
+    copyFileSync(resolve(root, file), copy);
+    writeFileSync(join(directory, ".env"), "");
+
+    const output = execFileSync(
+      "docker",
+      ["compose", "-f", copy, "config", "--format", "json"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    return JSON.parse(output);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 }
 
 export const composeFiles = () =>
