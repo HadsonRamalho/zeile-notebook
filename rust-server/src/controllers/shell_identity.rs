@@ -7,7 +7,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use hyper::StatusCode;
 use sha2::Sha256;
 
-use crate::controllers::shutdown::{expected_token, is_loopback};
+use crate::controllers::shutdown::{expected_token, is_direct_loopback};
 
 pub const NONCE_HEADER: &str = "x-zeile-shell-nonce";
 pub const PROOF_HEADER: &str = "x-zeile-shell-proof";
@@ -66,7 +66,7 @@ pub async fn identity(request: Request) -> impl IntoResponse {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
 
-    if !is_loopback(peer.as_ref()) {
+    if !is_direct_loopback(peer.as_ref(), request.headers()) {
         return StatusCode::NOT_FOUND.into_response();
     }
 

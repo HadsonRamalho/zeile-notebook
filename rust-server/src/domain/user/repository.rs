@@ -443,7 +443,9 @@ mod tests {
     }
 
     #[test]
-    fn new_user_accepts_camel_case_and_the_legacy_snake_case_alias() {
+    fn registration_accepts_camel_case_and_the_legacy_snake_case_alias() {
+        use super::super::dto::RegisterUser;
+
         let camel = r#"{
             "name": "Zeile",
             "email": "z@zeile.dev",
@@ -463,8 +465,8 @@ mod tests {
             "avatar_url": null
         }"#;
 
-        let from_camel: NewUser = serde_json::from_str(camel).unwrap();
-        let from_snake: NewUser = serde_json::from_str(snake).unwrap();
+        let from_camel: RegisterUser = serde_json::from_str(camel).unwrap();
+        let from_snake: RegisterUser = serde_json::from_str(snake).unwrap();
 
         assert_eq!(from_camel.password_hash, from_snake.password_hash);
     }
