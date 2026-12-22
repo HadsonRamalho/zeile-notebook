@@ -692,7 +692,7 @@
       "reference_saved_langs": "Saved references",
       "remove_reference_aria": "Remove reference",
       "property_spec": "Case spec (JSON)",
-      "property_intro": "Generates deterministic random inputs (by seed). Each line becomes a line of integers within the given range.",
+      "property_intro": "Generates deterministic random inputs (by seed). Each line becomes a line of integers within the given range. Limits: 100,000 numbers per line and 16 MiB across all cases.",
       "invalid_json": "Invalid JSON in the case spec.",
       "save_reference": "Save reference solution",
       "reference_saved": "Reference solution saved.",
