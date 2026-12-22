@@ -26,9 +26,7 @@ export type LoginUser = Schemas["LoginUser"];
 
 export type UpdateUser = Schemas["UpdateUser"];
 
-export type RegisterUser = Pick<Schemas["NewUser"], "name" | "email"> & {
-  passwordHash: string;
-};
+export type RegisterUser = Schemas["RegisterUser"];
 
 export type ProfileFormValues = z.infer<typeof profileSchema>;
 

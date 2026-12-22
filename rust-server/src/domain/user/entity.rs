@@ -73,9 +73,8 @@ impl User {
     }
 }
 
-#[derive(Insertable, Validate, Debug, ToSchema, Deserialize)]
+#[derive(Insertable, Validate, Debug)]
 #[diesel(table_name = crate::schema::users)]
-#[serde(rename_all = "camelCase")]
 pub struct NewUser {
     #[validate(length(min = 1, message = "Name is required"))]
     pub name: String,
@@ -83,16 +82,11 @@ pub struct NewUser {
     #[validate(email(message = "Invalid email format"))]
     pub email: String,
 
-    #[serde(alias = "password_hash")]
     pub password_hash: Option<String>,
 
-    #[serde(alias = "primary_provider")]
     pub primary_provider: AuthProvider,
-    #[serde(alias = "github_id")]
     pub github_id: Option<String>,
-    #[serde(alias = "google_id")]
     pub google_id: Option<String>,
-    #[serde(alias = "avatar_url")]
     pub avatar_url: Option<String>,
 }
 

@@ -260,7 +260,7 @@ use utoipa::{
         crate::domain::template::TemplateVersion,
         crate::domain::user::AuthProvider,
         crate::domain::user::LoginUser,
-        crate::domain::user::NewUser,
+        crate::domain::user::RegisterUser,
         crate::domain::user::ResetPasswordPayload,
         crate::domain::user::UpdateUser,
         crate::domain::user::UpdateUserPassword,

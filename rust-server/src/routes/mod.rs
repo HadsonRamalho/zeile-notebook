@@ -23,6 +23,8 @@ use std::sync::Arc;
 use tower_http::services::ServeDir;
 use utoipa_axum::router::OpenApiRouter;
 
+#[cfg(test)]
+mod account_test;
 pub mod admin;
 pub mod auth;
 pub mod challenge;
