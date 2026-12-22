@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::controllers::utils::Sanitize;
+use crate::controllers::utils::{Sanitize, password_hash};
 
-use super::entity::{AuthProvider, User};
+use super::entity::{AuthProvider, NewUser, User};
 
 #[derive(Clone)]
 pub struct UserAuthInfo {
@@ -38,6 +38,43 @@ pub struct LoginUser {
 impl Sanitize for LoginUser {
     fn sanitize(&mut self) {
         self.email = self.email.trim().to_lowercase();
+    }
+}
+
+/// What the signup form decides; the rest of the account is up to the server.
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterUser {
+    #[validate(length(min = 1, message = "Name is required"))]
+    pub name: String,
+
+    #[validate(email(message = "Invalid email format"))]
+    pub email: String,
+
+    /// The plain password: clients already use this name, and the hash is made here.
+    #[serde(alias = "password_hash")]
+    #[validate(length(min = 1, message = "Password is required"))]
+    pub password_hash: String,
+}
+
+impl Sanitize for RegisterUser {
+    fn sanitize(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.email = self.email.trim().to_lowercase();
+    }
+}
+
+impl RegisterUser {
+    pub fn into_account(self) -> NewUser {
+        NewUser {
+            name: self.name,
+            email: self.email,
+            password_hash: Some(password_hash(&self.password_hash)),
+            primary_provider: AuthProvider::Email,
+            github_id: None,
+            google_id: None,
+            avatar_url: None,
+        }
     }
 }
 

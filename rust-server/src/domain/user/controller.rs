@@ -22,20 +22,27 @@ use crate::{
 };
 
 use super::dto::{
-    LoginUser, RefreshPayload, ResetPasswordPayload, SessionResponse, UpdateUser,
+    LoginUser, RefreshPayload, RegisterUser, ResetPasswordPayload, SessionResponse, UpdateUser,
     UpdateUserPassword, UserAuthInfo, UserEmail,
 };
 use super::entity::{AuthProvider, NewUser, User};
 use super::repository;
 use super::service::get_user_notebook_permissions;
 
-#[utoipa::path(post, path = "/user/register", responses((status = CREATED, body = String), (status = 401, body = ApiError)))]
+#[utoipa::path(post, path = "/user/register", request_body = RegisterUser, responses((status = CREATED, body = String), (status = 401, body = ApiError)))]
 pub async fn api_register_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    input: Json<NewUser>,
+    input: Json<RegisterUser>,
 ) -> Result<Response, ApiError> {
-    let new_user = validated_account(input.0)?;
+    let mut user_input = input.0;
+    user_input.sanitize();
+
+    if let Err(errors) = user_input.validate() {
+        return Err(ApiError::Request(errors.to_string()));
+    }
+
+    let new_user = user_input.into_account();
 
     let conn = &mut get_conn(&state.pool)
         .await
@@ -49,18 +56,14 @@ pub async fn api_register_user(
     Ok((StatusCode::CREATED, deliver(session, &headers)).into_response())
 }
 
-pub fn validated_account(mut user_input: NewUser) -> Result<NewUser, ApiError> {
-    user_input.sanitize();
+pub fn validated_account(mut new_user: NewUser) -> Result<NewUser, ApiError> {
+    new_user.sanitize();
 
-    if let Err(errors) = user_input.validate() {
+    if let Err(errors) = new_user.validate() {
         return Err(ApiError::Request(errors.to_string()));
     }
 
-    if user_input.password_hash.is_some() && user_input.primary_provider == AuthProvider::Email {
-        user_input.password_hash = Some(password_hash(&user_input.password_hash.unwrap()));
-    }
-
-    Ok(user_input)
+    Ok(new_user)
 }
 
 pub async fn issue_session(

@@ -28,7 +28,7 @@ use super::entity::{
     NewTeam, NewTeamInvitation, NewTeamMember, NewTeamRole, Team, TeamRole, UpdateTeam,
 };
 use super::repository;
-use super::service::{email_matches, get_default_roles, get_team_member};
+use super::service::{email_matches, get_default_roles, get_team_member, require_team_role};
 
 #[utoipa::path(
     post,
@@ -204,6 +204,7 @@ pub async fn api_update_team_role(
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
     require_team_permission(conn, user_id, team_id, "team.roles.edit_role_name").await?;
+    require_team_role(conn, payload.id, team_id).await?;
 
     match repository::update_team_role(conn, payload.id, &payload).await {
         Ok(_) => {
@@ -446,6 +447,7 @@ pub async fn api_invite_member(
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
     require_team_permission(conn, id, team_id, "team.invite_users").await?;
+    require_team_role(conn, payload.role_id, team_id).await?;
 
     let invited_by = crate::domain::user::find_user_by_id(conn, &id).await?;
 
