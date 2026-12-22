@@ -459,6 +459,7 @@ async fn compile_zig(code: &str, safe_session: &str) -> Result<CompiledProgram, 
 mod tests {
     use super::*;
     use crate::executor::sandbox::absolute_path;
+    use crate::test_toolchain;
 
     const HELLO_GO: &str = r#"package main
 
@@ -472,33 +473,6 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 "#;
 
     const HELLO_ZIG: &str = "const std = @import(\"std\");\npub fn main() void { const o = std.fs.File.stdout(); _ = o.write(\"hello from the sandbox\\n\") catch {}; }\n";
-
-    fn exists(binary: &str) -> bool {
-        std::process::Command::new("sh")
-            .args(["-c", &format!("command -v {binary}")])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
-    fn has_sandbox() -> bool {
-        exists("bwrap") && exists("prlimit")
-    }
-
-    fn zig_version_is_compatible() -> bool {
-        let zig_path = std::env::var("ZIG_PATH").unwrap_or_else(|_| "zig".to_string());
-
-        std::process::Command::new(&zig_path)
-            .arg("version")
-            .output()
-            .ok()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .trim()
-                    .starts_with("0.15")
-            })
-            .unwrap_or(false)
-    }
 
     struct Session(String);
 
@@ -534,8 +508,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn the_compile_envelope_cannot_see_the_host() {
-        if !has_sandbox() {
-            eprintln!("bwrap/prlimit missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::SANDBOX) {
             return;
         }
 
@@ -550,8 +523,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn the_compile_envelope_only_writes_to_the_session_workspace() {
-        if !has_sandbox() {
-            eprintln!("bwrap/prlimit missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::SANDBOX) {
             return;
         }
 
@@ -567,8 +539,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn go_compiles_inside_the_sandbox_and_the_binary_runs() {
-        if !has_sandbox() || !exists("go") {
-            eprintln!("go/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::GO) {
             return;
         }
 
@@ -602,19 +573,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn rust_still_compiles_with_the_full_envelope() {
-        if !has_sandbox() || !exists("cargo") {
-            eprintln!("cargo/bwrap missing; test skipped");
-            return;
-        }
-
-        let target_installed = std::process::Command::new("rustup")
-            .args(["target", "list", "--installed"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("wasm32-wasip1"))
-            .unwrap_or(false);
-
-        if !target_installed {
-            eprintln!("wasm32-wasip1 target missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::RUST_BUILD) {
             return;
         }
 
@@ -633,8 +592,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn cpp_compile_rejects_a_macro_reconstructed_system_call() {
-        if !has_sandbox() || !(exists("clang++") || exists("g++")) {
-            eprintln!("clang++/g++/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::CPP) {
             return;
         }
 
@@ -651,8 +609,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn cpp_compile_rejects_a_line_directive_spoofing_a_header() {
-        if !has_sandbox() || !(exists("clang++") || exists("g++")) {
-            eprintln!("clang++/g++/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::CPP) {
             return;
         }
 
@@ -675,8 +632,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn cpp_compiles_inside_the_sandbox_and_the_binary_runs() {
-        if !has_sandbox() || !(exists("clang++") || exists("g++")) {
-            eprintln!("clang++/g++/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::CPP) {
             return;
         }
 
@@ -696,8 +652,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn zig_compiles_inside_the_sandbox_and_the_binary_runs() {
-        if !has_sandbox() || !zig_version_is_compatible() {
-            eprintln!("zig 0.15.x/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::ZIG) {
             return;
         }
 
@@ -717,8 +672,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn zig_compile_rejects_a_chained_alias_of_std() {
-        if !has_sandbox() || !zig_version_is_compatible() {
-            eprintln!("zig 0.15.x/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::ZIG) {
             return;
         }
 
@@ -735,8 +689,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn zig_compile_rejects_reflective_field_access() {
-        if !has_sandbox() || !zig_version_is_compatible() {
-            eprintln!("zig 0.15.x/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::ZIG) {
             return;
         }
 
@@ -750,8 +703,7 @@ int main() { std::cout << "hello from the sandbox" << std::endl; }
 
     #[tokio::test]
     async fn zig_known_gap_a_function_returning_std_still_bypasses_the_textual_check() {
-        if !has_sandbox() || !zig_version_is_compatible() {
-            eprintln!("zig 0.15.x/bwrap missing; test skipped");
+        if !test_toolchain::ready(test_toolchain::ZIG) {
             return;
         }
 
