@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::entity::AuthRequest;
-use super::provider::{OAuthError, Provider};
+use super::provider::{OAuthError, OAuthIdentity, Provider};
 use super::service::{
     authorize, error_redirect, external_ids, frontend_url, identity, link_callback_url,
     link_redirect, login_callback_url, resolve, with_cookie,
@@ -134,6 +134,14 @@ pub async fn api_oauth_callback(
         Err(error) => return error_redirect(Some(provider), error),
     };
 
+    finish_login(state_app, provider, identity).await
+}
+
+pub(crate) async fn finish_login(
+    state_app: Arc<AppState>,
+    provider: Provider,
+    identity: OAuthIdentity,
+) -> Response {
     let conn = &mut match get_conn(&state_app.pool).await {
         Ok(conn) => conn,
         Err(e) => {

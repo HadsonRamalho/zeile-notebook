@@ -70,6 +70,19 @@ async fn a_call_from_outside_loopback_does_not_bring_down_the_server() {
 }
 
 #[tokio::test]
+async fn a_forwarded_call_does_not_bring_down_the_server() {
+    let (status, triggered) = attempt(
+        Some(TOKEN),
+        "127.0.0.1:52000",
+        &[(TOKEN_HEADER, TOKEN), ("x-forwarded-for", "203.0.113.7")],
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!triggered);
+}
+
+#[tokio::test]
 async fn loopback_without_the_token_is_refused() {
     let (status, triggered) = attempt(Some(TOKEN), "127.0.0.1:52000", &[]).await;
 

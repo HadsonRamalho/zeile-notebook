@@ -395,4 +395,61 @@ mod tests {
             "wrong token cannot pass"
         );
     }
+
+    const FORWARDED: (&str, &str) = ("x-forwarded-for", "203.0.113.7");
+
+    async fn scrape(headers: &[(&str, &str)]) -> StatusCode {
+        use tower::ServiceExt;
+
+        let mut request = crate::routes::test_support::get_with_headers("/api/metrics", headers);
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer("127.0.0.1:9100")));
+
+        crate::routes::test_support::router_with_unreachable_database()
+            .await
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn the_route_answers_a_direct_loopback_call() {
+        assert_eq!(scrape(&[]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_route_refuses_a_forwarded_call_without_a_credential() {
+        for header in [
+            FORWARDED,
+            ("forwarded", "for=203.0.113.7"),
+            ("x-real-ip", "203.0.113.7"),
+            ("via", "2.0 proxy"),
+        ] {
+            assert_eq!(scrape(&[header]).await, StatusCode::NOT_FOUND, "{header:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_call_with_the_token_scrapes() {
+        let (_router, state) = crate::routes::test_support::router_and_state().await;
+
+        for (token, allowed) in [("scrape-token", true), ("wrong-token", false)] {
+            let mut headers = headers_with_token(token);
+            headers.insert(FORWARDED.0, FORWARDED.1.parse().expect("header"));
+
+            assert_eq!(
+                authorized_to_scrape(
+                    &state.pool,
+                    &headers,
+                    Some(&peer("127.0.0.1:9100")),
+                    Some("scrape-token")
+                )
+                .await,
+                allowed,
+                "{token}"
+            );
+        }
+    }
 }
