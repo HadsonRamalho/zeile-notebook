@@ -29,6 +29,9 @@ jobs:
               - 'rust-server/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'src-tauri/**'
+              - 'contracts/**'
+              - 'messages/**'
               - '.github/workflows/ci.yml'
             frontend:
               - '!rust-server/**'
