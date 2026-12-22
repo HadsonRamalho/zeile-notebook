@@ -1,11 +1,16 @@
-import { test as base, type Locator, type Page } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import type { Block } from "../../types/block-types";
 import { Api } from "./api";
 import { LiveNotebook } from "./live-notebook";
 import { ExternalNetwork } from "./network";
 import { signIn } from "./session";
 
-export { expect } from "@playwright/test";
+export { expect };
 
 interface Fixtures {
   appOrigin: string;
@@ -52,4 +57,14 @@ export const test = base.extend<Fixtures>({
 
 export function blockOf(page: Page, block: Block): Locator {
   return page.locator(`[data-block-id="${block.id}"]`);
+}
+
+/** Replaces the text of a block with one line, as the user would. */
+export async function writeBlock(page: Page, block: Block, content: string) {
+  const editor = blockOf(page, block).locator(".cm-content");
+  await editor.click();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText(content);
+  await expect(editor).toHaveText(content);
 }

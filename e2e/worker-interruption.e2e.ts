@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Block } from "../types/block-types";
 import { serveSqlEngine, serveTypst } from "./support/cdn";
-import { blockOf, expect, test } from "./support/test";
+import { blockOf, expect, test, writeBlock } from "./support/test";
 
 // A page that stops responding must not hold the other tests for long.
 test.describe.configure({ timeout: 45_000 });
@@ -26,15 +26,6 @@ function status(page: Page, block: Block) {
   return blockOf(page, block).getByRole("status");
 }
 
-/** Fails when the page is too busy to answer the keyboard. */
-async function write(page: Page, block: Block, content: string) {
-  const editor = blockOf(page, block).locator(".cm-content");
-  await editor.click();
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.insertText(content);
-  await expect(editor).toContainText(content);
-}
-
 test("consulta sem fim é interrompida e o SQL volta a funcionar", async ({
   page,
   network,
@@ -51,7 +42,7 @@ test("consulta sem fim é interrompida e o SQL volta a funcionar", async ({
 
   await button(page, endless, "Executar").click();
   await expect(status(page, endless)).toHaveText("Executando…");
-  await write(page, next, "select count(*) from sqlite_master");
+  await writeBlock(page, next, "select count(*) from sqlite_master");
 
   await page.clock.fastForward(61_000);
   await expect(blockOf(page, endless)).toContainText("passou de 60 segundos");
@@ -113,7 +104,7 @@ test("documento Typst pesado é interrompido e o próximo aparece", async ({
     "outro",
   );
 
-  await write(page, document, HEAVY_DOCUMENT);
+  await writeBlock(page, document, HEAVY_DOCUMENT);
   await expect(status(page, document)).toHaveText("Compilando o documento…");
   await page.clock.fastForward(61_000);
   await expect(status(page, document)).toContainText("passou de 60 segundos");
@@ -121,7 +112,7 @@ test("documento Typst pesado é interrompido e o próximo aparece", async ({
     "primeiro",
   );
 
-  await write(page, other, "ainda funciona");
+  await writeBlock(page, other, "ainda funciona");
   await expect(blockOf(page, other).locator(".typst-preview")).toHaveText(
     "ainda funciona",
   );
@@ -140,7 +131,7 @@ test("botão de parar interrompe o documento Typst", async ({
   await expect(status(page, document)).toHaveText("Compilação interrompida.");
   await expect(button(page, document, "Executar")).toBeEnabled();
 
-  await write(page, document, "leve");
+  await writeBlock(page, document, "leve");
   await expect(blockOf(page, document).locator(".typst-preview")).toHaveText(
     "leve",
   );
@@ -159,9 +150,9 @@ test("só o documento Typst mais novo aparece", async ({
   const preview = blockOf(page, document).locator(".typst-preview");
   await expect(preview).toHaveText("primeiro");
 
-  await write(page, document, HEAVY_DOCUMENT);
+  await writeBlock(page, document, HEAVY_DOCUMENT);
   await expect(status(page, document)).toHaveText("Compilando o documento…");
-  await write(page, document, "ultimo");
+  await writeBlock(page, document, "ultimo");
   await page.clock.runFor(1_000);
   await page.clock.fastForward(11_000);
 
