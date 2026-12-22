@@ -177,3 +177,20 @@ test("cada conexão do caderno usa um tíquete novo", async ({
   );
   await expectNothingReadable(page);
 });
+
+test("sem resposta de /backend, a página abre e a sessão antiga continua", async ({
+  page,
+  context,
+  appOrigin,
+  notebook: _,
+}) => {
+  await context.route(`${appOrigin}/backend/**`, () => {});
+
+  await page.goto("/pt-br/login");
+  await expect(page.locator('input[type="email"]')).toBeVisible();
+
+  await signIn(context, appOrigin);
+  await page.goto("/pt-br/notebook");
+  await expect(accountMenu(page)).toBeVisible();
+  await expect(page.locator("body")).toContainText(NOTEBOOK_TITLE);
+});

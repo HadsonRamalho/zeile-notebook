@@ -3,14 +3,14 @@
   "routes": [
     {
       "src": "/backend/(.*)",
-      "dest": "$ZEILE_API_ORIGIN/api/$1",
+      "dest": "${ZEILE_API_ORIGIN}/api/$1",
       "env": ["ZEILE_API_ORIGIN"],
       "transforms": [
         {
           "type": "request.headers",
           "op": "set",
           "target": { "key": "x-zeile-proxy-secret" },
-          "args": "$ZEILE_PROXY_SECRET",
+          "args": "${ZEILE_PROXY_SECRET}",
           "env": ["ZEILE_PROXY_SECRET"]
         }
       ]

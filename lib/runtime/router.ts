@@ -39,7 +39,8 @@ export interface Target {
   session: SessionMode;
 }
 
-const REMOTE_BASE_URL =
+/** The API at its own address, whatever way the session is kept. */
+export const REMOTE_BASE_URL =
   process.env.NEXT_PUBLIC_API || "http://localhost:3099/api";
 
 function parseWsEndpoint(raw: string | undefined): {

@@ -1,4 +1,10 @@
-import { postToSite, SITE_API, withSessionLock } from "@/lib/api/site-api";
+import {
+  ANSWER_MS,
+  postToSite,
+  SITE_API,
+  within,
+  withSessionLock,
+} from "@/lib/api/site-api";
 import {
   clearTokens,
   type Session,
@@ -8,6 +14,7 @@ import {
 } from "@/lib/api/token-cookies";
 import {
   isDesktopRuntime,
+  REMOTE_BASE_URL,
   resolve,
   setCloudSessionMode,
 } from "@/lib/runtime/router";
@@ -17,6 +24,13 @@ import { readStorage, removeStorage, writeStorage } from "@/lib/safe-storage";
 // session. Losing this note costs one extra request, never the session.
 const STATE_KEY = "zeile_session_state";
 const RENEWED_KEY = "zeile_session_renewed_at";
+
+const SUPPORT_MS = 4_000;
+const CHECK_MS = 5_000;
+const READY_MS = 12_000;
+
+/** The server accepts a token it has replaced for 30 s; this leaves a margin. */
+const REPLACED_TOKEN_MS = 25_000;
 
 /** `ending`: the user left, but the server has not confirmed it yet. */
 type SessionState = "in" | "out" | "ending";
@@ -46,8 +60,14 @@ export function sessionReady(): Promise<void> {
     return Promise.resolve();
   }
 
-  preparation ??= prepare().catch(() => {});
+  // Past the limit the page goes on with what it has: the tokens still work, and
+  // what was under way finishes on its own.
+  preparation ??= within(prepare(), READY_MS).then(() => {});
   return preparation;
+}
+
+function hasTokens(): boolean {
+  return Boolean(storedRefreshToken("cloud") || storedAccessToken("cloud"));
 }
 
 async function prepare() {
@@ -58,34 +78,53 @@ async function prepare() {
     return;
   }
 
-  const hasTokens = Boolean(
-    storedRefreshToken("cloud") || storedAccessToken("cloud"),
-  );
+  if (support !== "yes") {
+    // Everyone else can use the server directly, as a guest or with the tokens.
+    if (hasTokens() || !isSignedInByCookie()) return;
+    // Only the forwarding is down: signing in again has to be possible.
+    if (support === "failing" && (await serverAnswers())) return;
 
-  if (support === "unknown") {
-    // Offline or a failing server: stay with what worked last time.
-    if (readState() && !hasTokens) setCloudSessionMode("cookies");
+    setCloudSessionMode("cookies");
     return;
   }
 
-  if (hasTokens && !(await moveTokensToCookies())) return;
+  if (hasTokens() && !(await moveTokensToCookies())) return;
 
   if (readState() === "ending") await endCookieSession();
-  if (!readState()) await findExistingSession();
+  if (!readState() && !(await findExistingSession())) return;
   setCloudSessionMode("cookies");
 }
 
-/** `no`: the server is older, or this address does not forward to it. */
-async function serverKeepsSession(): Promise<"yes" | "no" | "unknown"> {
-  const response = await fetch(`${SITE_API}/auth/providers`, {
-    cache: "no-store",
-  }).catch(() => null);
+/**
+ * `no`: the server is older, or this address does not forward to it.
+ * `failing`: an error came back. `unknown`: nothing did.
+ */
+async function serverKeepsSession(): Promise<
+  "yes" | "no" | "failing" | "unknown"
+> {
+  const answer = await within(
+    (async () => {
+      const response = await fetch(`${SITE_API}/auth/providers`, {
+        cache: "no-store",
+      });
+      if (response.status === 404) return "no";
+      if (!response.ok) return "failing";
 
-  if (response?.status === 404) return "no";
-  if (!response?.ok) return "unknown";
+      const body = await response.json().catch(() => null);
+      return body?.cookieSession === true ? "yes" : "no";
+    })(),
+    SUPPORT_MS,
+  );
 
-  const body = await response.json().catch(() => null);
-  return body?.cookieSession === true ? "yes" : "no";
+  return answer ?? "unknown";
+}
+
+async function serverAnswers(): Promise<boolean> {
+  const response = await within(
+    fetch(`${REMOTE_BASE_URL}/auth/providers`, { cache: "no-store" }),
+    SUPPORT_MS,
+  );
+  return response?.ok === true;
 }
 
 /**
@@ -93,33 +132,65 @@ async function serverKeepsSession(): Promise<"yes" | "no" | "unknown"> {
  * page still depends on the tokens.
  */
 function moveTokensToCookies(): Promise<boolean> {
-  return withSessionLock(async () => {
-    const refreshToken = storedRefreshToken("cloud");
-    // Another tab may have moved them. An access token alone lasts minutes.
-    if (!refreshToken) return !storedAccessToken("cloud");
+  return withSessionLock(tradeTokens, async () => !hasTokens());
+}
 
-    const response = await postToSite("/user/refresh", { refreshToken }).catch(
-      () => null,
-    );
+async function tradeTokens(): Promise<boolean> {
+  const refreshToken = storedRefreshToken("cloud");
+  // Another tab may have moved them. An access token alone lasts minutes.
+  if (!refreshToken) return !storedAccessToken("cloud");
 
-    if (response?.status === 401) {
-      clearTokens("cloud");
-      return true;
-    }
+  const askedAt = Date.now();
+  const asked = postToSite("/user/refresh", { refreshToken });
+  const response = await within(asked);
 
-    if (!response?.ok) return false;
+  if (response?.ok) return keepOnlyCookies(refreshToken, askedAt);
 
-    // Only a clear refusal means the browser dropped the cookies. A failed
-    // check does not: by now the old token has been replaced.
-    const check = await whoAmI();
-    if (check?.status === 401 && (await recoverTokens(refreshToken))) {
-      return false;
-    }
-
+  if (response?.status === 401) {
+    if (!isStill(refreshToken)) return false;
     clearTokens("cloud");
-    writeState("in");
     return true;
-  });
+  }
+
+  // Without an answer the token may already have been replaced, and using it
+  // later would end every session. Ask for another one while that is accepted.
+  const noAnswer =
+    !response || response.status === 502 || response.status === 504;
+  if (noAnswer && !(await recoverTokens(refreshToken, askedAt))) {
+    asked
+      .then(async (late) => {
+        if (late.ok && (await keepOnlyCookies(refreshToken, askedAt))) {
+          setCloudSessionMode("cookies");
+        }
+      })
+      .catch(() => {});
+  }
+
+  return false;
+}
+
+/** Another tab may have renewed or moved the tokens in the meantime. */
+function isStill(refreshToken: string): boolean {
+  return storedRefreshToken("cloud") === refreshToken;
+}
+
+async function keepOnlyCookies(
+  refreshToken: string,
+  askedAt: number,
+): Promise<boolean> {
+  // Only a clear refusal means the browser dropped the cookies. A failed
+  // check does not: by now the old token has been replaced.
+  const check = await whoAmI();
+  if (!isStill(refreshToken)) return !hasTokens();
+
+  if (check?.status === 401) {
+    await recoverTokens(refreshToken, askedAt);
+    return false;
+  }
+
+  clearTokens("cloud");
+  writeState("in");
+  return true;
 }
 
 /** Login links from before the cookies bring tokens in the address. */
@@ -133,35 +204,54 @@ export async function adoptTokens(session: Session): Promise<void> {
 }
 
 function whoAmI(): Promise<Response | null> {
-  return fetch(`${SITE_API}/user/me`, { cache: "no-store" }).catch(() => null);
+  return within(fetch(`${SITE_API}/user/me`, { cache: "no-store" }), CHECK_MS);
 }
 
-/** The server still accepts a token it has just replaced, for a few seconds. */
-async function recoverTokens(refreshToken: string): Promise<boolean> {
-  const { baseUrl } = resolve("auth", "cloud");
-  const response = await fetch(`${baseUrl}/user/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  }).catch(() => null);
-  if (!response?.ok) return false;
+/** Goes straight to the server: the site's address may be what is failing. */
+async function recoverTokens(
+  refreshToken: string,
+  askedAt: number,
+): Promise<boolean> {
+  if (Date.now() - askedAt > REPLACED_TOKEN_MS) return false;
 
-  storeSession((await response.json()) as Session, "cloud");
-  return true;
+  const recovered = await within(
+    (async () => {
+      const response = await fetch(`${REMOTE_BASE_URL}/user/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!response.ok) return false;
+
+      const session: Session = await response.json();
+      if (isStill(refreshToken)) storeSession(session, "cloud");
+      return true;
+    })(),
+  );
+
+  return recovered === true;
 }
 
 /** The browser may drop the note above and keep the cookies. */
-async function findExistingSession() {
-  if ((await whoAmI())?.ok) {
+async function findExistingSession(): Promise<boolean> {
+  const me = await whoAmI();
+  if (!me) return false;
+
+  if (me.ok) {
     writeState("in");
-    return;
+    return true;
   }
 
   // For a guest this is a plain answer; a session waiting for renewal gets 401.
-  const response = await fetch(`${SITE_API}/common`, { cache: "no-store" });
+  const response = await within(
+    fetch(`${SITE_API}/common`, { cache: "no-store" }),
+    CHECK_MS,
+  );
 
-  if (response.ok) writeState("out");
-  else if (response.status === 401) await renewCookieSession();
+  if (response?.ok) writeState("out");
+  else if (response?.status === 401) await renewCookieSession();
+
+  return readState() !== null;
 }
 
 export function renewCookieSession(): Promise<boolean> {
@@ -172,7 +262,10 @@ export function renewCookieSession(): Promise<boolean> {
       return isSignedInByCookie();
     }
 
-    const response = await postToSite("/user/refresh").catch(() => null);
+    // If the first answer got lost, the cookie it replaced is still accepted.
+    const response =
+      (await within(postToSite("/user/refresh"))) ??
+      (await within(postToSite("/user/refresh")));
     if (!response) return false;
 
     if (response.ok) {
@@ -197,7 +290,7 @@ async function isOver(response: Response): Promise<boolean> {
   if (response.status === 401) return true;
   if (response.status !== 403) return false;
 
-  const body = await response.json().catch(() => null);
+  const body = await within(response.json());
   return body?.code === "USER_NOT_ACTIVE";
 }
 
@@ -205,7 +298,15 @@ export async function endCookieSession(): Promise<void> {
   writeState("ending");
 
   await withSessionLock(async () => {
-    const response = await postToSite("/user/logout").catch(() => null);
+    // Given up for good: a late answer would erase the cookies of a new login.
+    const request = new AbortController();
+    const timer = setTimeout(() => request.abort(), ANSWER_MS);
+    const response = await postToSite(
+      "/user/logout",
+      undefined,
+      request.signal,
+    ).catch(() => null);
+    clearTimeout(timer);
     if (response?.ok) writeState("out");
   });
 }

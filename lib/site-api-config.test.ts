@@ -21,12 +21,14 @@ describe("the site's address for the API", () => {
     const [transform] = route?.transforms ?? [];
 
     expect(vercel.routes).toHaveLength(1);
-    expect(route?.dest).toBe("$ZEILE_API_ORIGIN/api/$1");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Vercel fills these in
+    expect(route?.dest).toBe("${ZEILE_API_ORIGIN}/api/$1");
     expect(route?.env).toEqual(["ZEILE_API_ORIGIN"]);
     expect(transform).toMatchObject({
       op: "set",
       target: { key: "x-zeile-proxy-secret" },
-      args: "$ZEILE_PROXY_SECRET",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Vercel fills these in
+      args: "${ZEILE_PROXY_SECRET}",
       env: ["ZEILE_PROXY_SECRET"],
     });
   });
