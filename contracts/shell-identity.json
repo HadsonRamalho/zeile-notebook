@@ -1,0 +1,9 @@
+{
+  "secret": "3f6b1e2c-0000-4000-8000-abcdefabcdef",
+  "nonce": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "proofs": {
+    "backend": "fa5fd9fb9d6bd00ce90653fe022a2d87c6edcc8d1259d04945bded427a66bd58",
+    "frontend": "319d3e34b84bf823d08632cf259f598de99c3f040fba5f6f6787ff10a79551aa",
+    "shutdown": "71ca261e7b0039983bbaf57932ccc9d72d7920d1136d11ab5c423cee6918c688"
+  }
+}
