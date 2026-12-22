@@ -153,6 +153,8 @@ const TYPST_FONTS = [
   "NewCMMath-Regular.otf",
 ];
 
+export const TYPST_COMPILER_URL = `https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-web-compiler@${TYPST_VERSION}/${TYPST_FILES["typst-ts-web-compiler"]}`;
+
 /** Typst itself. Its fonts are not on npm, so a font from KaTeX replaces them. */
 export function serveTypst(network: ExternalNetwork) {
   for (const [name, path] of Object.entries(TYPST_FILES)) {

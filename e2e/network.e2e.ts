@@ -1,6 +1,11 @@
 import { expect, test } from "./support/test";
 
-test("nenhuma requisição externa sai do teste", async ({ page, network }) => {
+test("nenhuma requisição externa sai do teste", async ({
+  page,
+  network,
+  policy,
+}) => {
+  policy.expect("https://example.test");
   await page.goto("/pt-br/login");
 
   const outcome = await page.evaluate(() =>

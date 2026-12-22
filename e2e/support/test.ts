@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import type { Block } from "../../types/block-types";
 import { Api } from "./api";
+import { PolicyViolations } from "./csp";
 import { LiveNotebook } from "./live-notebook";
 import { ExternalNetwork } from "./network";
 import { signIn } from "./session";
@@ -16,6 +17,8 @@ interface Fixtures {
   appOrigin: string;
   network: ExternalNetwork;
   api: Api;
+  /** No test may end with a violation it did not announce. */
+  policy: PolicyViolations;
   /** Opens the real notebook page, signed in, with the given blocks. */
   openNotebook: (...blocks: Block[]) => Promise<LiveNotebook>;
 }
@@ -40,6 +43,16 @@ export const test = base.extend<Fixtures>({
       const api = new Api();
       await api.install(context, appOrigin);
       await provide(api);
+    },
+    { auto: true },
+  ],
+
+  policy: [
+    async ({ context, api }, provide) => {
+      const policy = new PolicyViolations(api);
+      await policy.install(context);
+      await provide(policy);
+      expect(policy.unexpected()).toEqual([]);
     },
     { auto: true },
   ],
