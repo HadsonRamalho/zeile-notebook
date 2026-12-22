@@ -918,6 +918,9 @@
     "block_content": "# Notes\nStart editing...",
     "clone_title": "Copy of \"{title}\""
   },
+  "markdown_image": {
+    "load_from": "Load image from {host}"
+  },
   "open_file": {
     "error_message": "Could not open this file.",
     "back_to_notebooks": "Go to my notebooks",

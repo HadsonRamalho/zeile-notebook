@@ -1,7 +1,22 @@
 import { catchErrorSync } from "@catcherjs/core";
 import type { Edge, Node } from "@xyflow/react";
+import {
+  isRecord,
+  pickFields,
+  type RawRecord,
+  readGraphEdges,
+  readGraphNodes,
+  readString,
+} from "./graph-fields";
 
-export type MermaidShape = "rect" | "round" | "stadium" | "circle" | "diamond";
+export const MERMAID_SHAPES = [
+  "rect",
+  "round",
+  "stadium",
+  "circle",
+  "diamond",
+] as const;
+export type MermaidShape = (typeof MERMAID_SHAPES)[number];
 export type MermaidDirection = "TD" | "LR";
 
 export interface MermaidNodeData {
@@ -253,16 +268,42 @@ export function graphToMermaid(graph: MermaidGraph): string {
   return lines.join("\n");
 }
 
+function readNodeData(data: RawRecord): RawRecord {
+  const picked = pickFields(data, {
+    label: readString,
+    shape: (value) => MERMAID_SHAPES.find((shape) => shape === value),
+  });
+  picked.label ??= "";
+  picked.shape ??= "rect";
+  return picked;
+}
+
+function readEdgeData(data: RawRecord): RawRecord {
+  return pickFields(data, { label: readString });
+}
+
 export function loadMermaidGraph(content: string): MermaidGraph {
   if (!content.trim()) return { direction: "TD", nodes: [], edges: [] };
-  const result = catchErrorSync(() => JSON.parse(content));
+  const result = catchErrorSync((): unknown => JSON.parse(content));
   if (result.isOk()) {
     const parsed = result.data;
-    if (Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
+    if (
+      isRecord(parsed) &&
+      Array.isArray(parsed.nodes) &&
+      Array.isArray(parsed.edges)
+    ) {
       return {
         direction: parsed.direction === "LR" ? "LR" : "TD",
-        nodes: parsed.nodes,
-        edges: parsed.edges,
+        nodes: readGraphNodes(
+          parsed.nodes,
+          "mermaid",
+          readNodeData,
+        ) as unknown as MermaidNode[],
+        edges: readGraphEdges(
+          parsed.edges,
+          "mermaidEdge",
+          readEdgeData,
+        ) as unknown as MermaidEdge[],
       };
     }
   }
