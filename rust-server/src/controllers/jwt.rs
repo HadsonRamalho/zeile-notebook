@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 /// At seven days, a leaked token was good for a week with no way to cut it off.
 const JWT_EXP_MINUTES: i64 = 15;
 
+pub const WS_TICKET_PROTOCOL: &str = "zeile_ticket";
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ResetClaims {
     pub sub: uuid::Uuid,
@@ -29,34 +31,19 @@ pub async fn jwt_auth(req: Request<Body>, next: Next) -> Result<Response, ApiErr
 }
 
 pub async fn extract_claims_from_header(headers: &HeaderMap) -> Result<(String, Claims), ApiError> {
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|value| value.to_str().ok());
-
-    let token = match auth_header {
-        Some(header) if header.starts_with("Bearer ") => {
-            Some(header.trim_start_matches("Bearer ").trim())
-        }
-        _ => None,
-    };
-
-    let token = match token {
-        Some(t) => t,
-        None => {
-            return Err(ApiError::InvalidAuthorizationToken);
-        }
-    };
+    let token = crate::controllers::session_cookies::access_token(headers)
+        .ok_or(ApiError::InvalidAuthorizationToken)?;
 
     let secret = get_jwt_secret_from_env()?;
 
     let decoded = decode::<Claims>(
-        token,
+        &token,
         &DecodingKey::from_secret(secret.as_bytes()),
         &Validation::new(Algorithm::HS256),
     );
 
     let claims = match decoded {
-        Ok(data) => (token.to_string(), data.claims),
+        Ok(data) => (token, data.claims),
         Err(_) => {
             return Err(ApiError::InvalidAuthorizationToken);
         }
@@ -136,13 +123,23 @@ pub fn generate_jwt(input: UserAuthInfo) -> Result<String, ApiError> {
 }
 
 pub fn extract_token_from_ws(headers: &HeaderMap) -> Option<String> {
+    ws_protocols(headers).get(1).map(|token| token.to_string())
+}
+
+fn ws_protocols(headers: &HeaderMap) -> Vec<&str> {
     headers
         .get("sec-websocket-protocol")
         .and_then(|val| val.to_str().ok())
-        .and_then(|s| {
-            let parts: Vec<&str> = s.split(',').map(|p| p.trim()).collect();
-            parts.get(1).map(|&t| t.to_string())
-        })
+        .map(|s| s.split(',').map(str::trim).collect())
+        .unwrap_or_default()
+}
+
+/// The ticket offered as `zeile_ticket, <ticket>`. A URL would leave it in logs.
+pub fn extract_ticket_from_ws(headers: &HeaderMap) -> Option<&str> {
+    match ws_protocols(headers).as_slice() {
+        [WS_TICKET_PROTOCOL, ticket, ..] => Some(ticket),
+        _ => None,
+    }
 }
 
 pub async fn extract_claims_from_ws_headers(

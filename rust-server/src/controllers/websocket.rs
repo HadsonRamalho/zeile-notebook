@@ -1,10 +1,11 @@
 #[allow(dead_code, unused_imports, unused_import_braces)]
 use axum::{
+    Json,
     extract::{
         Path, State as AxumState,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use bytes::Bytes;
 use diesel_async::{AsyncPgConnection, pooled_connection::deadpool::Pool};
@@ -23,7 +24,7 @@ use automerge::sync::{Message as SyncMessage, State as SyncState, SyncDoc};
 
 use crate::{
     controllers::{
-        jwt::extract_claims_from_ws_headers,
+        jwt::{WS_TICKET_PROTOCOL, extract_claims_from_ws_headers, extract_ticket_from_ws},
         metrics::METRICS,
         permissions::{CapabilitySet, TargetCtx, capabilities_cached},
         sync::{
@@ -32,7 +33,8 @@ use crate::{
         },
     },
     domain::notebook::{checkpoint_notebook_data, extract_search_text, load_notebook_data},
-    models::{state::AppState, ws_message::WsServerMessage},
+    extractors::AuthUser,
+    models::{error::ApiError, state::AppState, ws_message::WsServerMessage},
     shutdown::Shutdown,
 };
 
@@ -93,29 +95,83 @@ pub async fn checkpoint_loop(registry: SyncRegistry, pool: Pool<AsyncPgConnectio
     }
 }
 
+const WS_PROTOCOLS: [&str; 2] = ["access_token", WS_TICKET_PROTOCOL];
+
+/// What a one-time ticket stands for: this user, on this notebook only.
+pub struct WsTicket {
+    pub user_id: Uuid,
+    pub notebook_id: Uuid,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WsTicketResponse {
+    pub ticket: String,
+    pub expires_in_secs: u64,
+}
+
+#[utoipa::path(post, path = "/notebook/{id}/ws-ticket", responses((status = OK, body = WsTicketResponse), (status = 401, body = ApiError)))]
+pub async fn api_issue_ws_ticket(
+    AuthUser(user_id): AuthUser,
+    Path(notebook_id): Path<Uuid>,
+    AxumState(state): AxumState<Arc<AppState>>,
+) -> Json<WsTicketResponse> {
+    Json(WsTicketResponse {
+        ticket: state.ws_tickets.issue(WsTicket {
+            user_id,
+            notebook_id,
+        }),
+        expires_in_secs: state.ws_tickets.ttl_secs(),
+    })
+}
+
+/// `None` is a guest. A bad ticket is refused instead of becoming a guest, so the
+/// client asks for another one rather than losing its permissions.
+async fn socket_user(
+    state: &AppState,
+    headers: &HeaderMap,
+    notebook_id: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    if let Some(ticket) = extract_ticket_from_ws(headers) {
+        return state
+            .ws_tickets
+            .take(ticket)
+            .filter(|ticket| ticket.notebook_id == notebook_id)
+            .map(|ticket| Some(ticket.user_id))
+            .ok_or(ApiError::InvalidAuthorizationToken);
+    }
+
+    Ok(extract_claims_from_ws_headers(headers)
+        .await
+        .ok()
+        .map(|(_, claims)| claims.id))
+}
+
 pub async fn websocket_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     Path(notebook_id): Path<Uuid>,
     AxumState(state): AxumState<Arc<AppState>>,
-) -> impl IntoResponse {
-    let user_token = match extract_claims_from_ws_headers(&headers).await {
-        Ok(t) => Some(t.1.id),
-        Err(_) => None,
+) -> Response {
+    let user_token = match socket_user(&state, &headers, notebook_id).await {
+        Ok(user) => user,
+        Err(refused) => return refused.into_response(),
     };
 
     let pool = state.pool.clone();
 
-    ws.protocols(["access_token"]).on_upgrade(move |socket| {
-        handle_socket(
-            socket,
-            notebook_id,
-            user_token,
-            state.sync_registry.clone(),
-            pool,
-            state.shutdown.clone(),
-        )
-    })
+    ws.protocols(WS_PROTOCOLS)
+        .on_upgrade(move |socket| {
+            handle_socket(
+                socket,
+                notebook_id,
+                user_token,
+                state.sync_registry.clone(),
+                pool,
+                state.shutdown.clone(),
+            )
+        })
+        .into_response()
 }
 
 fn shutdown_close_frame() -> CloseFrame {
@@ -457,14 +513,15 @@ pub async fn websocket_presence_handler(
     headers: HeaderMap,
     Path(notebook_id): Path<Uuid>,
     AxumState(state): AxumState<Arc<AppState>>,
-) -> impl IntoResponse {
-    let user_token = match extract_claims_from_ws_headers(&headers).await {
-        Ok(t) => Some(t.1.id),
-        Err(_) => None,
+) -> Response {
+    let user_token = match socket_user(&state, &headers, notebook_id).await {
+        Ok(user) => user,
+        Err(refused) => return refused.into_response(),
     };
 
-    ws.protocols(["access_token"])
+    ws.protocols(WS_PROTOCOLS)
         .on_upgrade(move |socket| handle_presence_socket(socket, notebook_id, user_token, state))
+        .into_response()
 }
 
 async fn handle_presence_socket(
@@ -888,14 +945,15 @@ pub async fn websocket_combined_handler(
     headers: HeaderMap,
     Path(notebook_id): Path<Uuid>,
     AxumState(state): AxumState<Arc<AppState>>,
-) -> impl IntoResponse {
-    let user_token = match extract_claims_from_ws_headers(&headers).await {
-        Ok(t) => Some(t.1.id),
-        Err(_) => None,
+) -> Response {
+    let user_token = match socket_user(&state, &headers, notebook_id).await {
+        Ok(user) => user,
+        Err(refused) => return refused.into_response(),
     };
 
-    ws.protocols(["access_token"])
+    ws.protocols(WS_PROTOCOLS)
         .on_upgrade(move |socket| handle_combined_socket(socket, notebook_id, user_token, state))
+        .into_response()
 }
 
 async fn handle_combined_socket(

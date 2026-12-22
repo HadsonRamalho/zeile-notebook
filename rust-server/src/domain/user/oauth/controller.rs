@@ -12,17 +12,19 @@ use uuid::Uuid;
 use crate::{
     controllers::{
         jwt::{extract_claims_from_header, generate_jwt},
+        session_cookies::{COOKIE_MODE, cookie_mode_requested},
         utils::get_conn,
     },
     models::{error::ApiError, state::AppState},
 };
 
-use super::entity::AuthRequest;
+use super::entity::{AuthRequest, LoginOptions};
 use super::provider::{OAuthError, OAuthIdentity, Provider};
 use super::service::{
     authorize, error_redirect, external_ids, frontend_url, identity, link_callback_url,
     link_redirect, login_callback_url, resolve, with_cookie,
 };
+use super::site::{redirect_with_link_code, redirect_with_login_code};
 use super::state::{self, Purpose};
 
 use crate::domain::user::dto::{
@@ -63,11 +65,18 @@ async fn redirect_with_session(
     )
 }
 
-#[utoipa::path(get, path = "/user/login/{provider}", responses((status = OK)))]
-pub async fn api_oauth_login(Path(slug): Path<String>) -> Response {
+#[utoipa::path(get, path = "/user/login/{provider}", params(("session" = Option<String>, Query, description = "`cookie` keeps the session in cookies")), responses((status = OK)))]
+pub async fn api_oauth_login(
+    Path(slug): Path<String>,
+    Query(options): Query<LoginOptions>,
+) -> Response {
     let start = resolve(&slug).and_then(|provider| {
         let redirect_url = login_callback_url(provider)?;
-        let challenge = state::issue(provider, Purpose::Login, None)?;
+        let challenge = if options.session.as_deref() == Some(COOKIE_MODE) {
+            state::issue_for_site(provider, Purpose::Login, None)?
+        } else {
+            state::issue(provider, Purpose::Login, None)?
+        };
         let url = authorize(provider, redirect_url, &challenge.state)?;
 
         Ok((url, challenge.set_cookie))
@@ -96,8 +105,12 @@ pub async fn api_link_start(
     let redirect_url =
         link_callback_url(provider).map_err(|_| ApiError::MissingEnv("API_URL".to_string()))?;
 
-    let challenge = state::issue(provider, Purpose::Link, Some(user_id))
-        .map_err(|_| ApiError::CreateToken("state do OAuth".to_string()))?;
+    let challenge = if cookie_mode_requested(&headers) {
+        state::issue_for_site(provider, Purpose::Link, Some(user_id))
+    } else {
+        state::issue(provider, Purpose::Link, Some(user_id))
+    }
+    .map_err(|_| ApiError::CreateToken("state do OAuth".to_string()))?;
 
     let url = authorize(provider, redirect_url, &challenge.state)
         .map_err(|_| ApiError::MissingEnv("OAUTH_PROVIDER".to_string()))?;
@@ -120,9 +133,12 @@ pub async fn api_oauth_callback(
         Err(error) => return error_redirect(Provider::from_slug(&slug), error),
     };
 
-    if let Err(error) = state::validate(&params.state, provider, Purpose::Login, &headers) {
-        return error_redirect(Some(provider), error);
-    }
+    let site_nonce = match state::validate(&params.state, provider, Purpose::Login, &headers)
+        .and_then(|_| state::site_nonce_hash(&params.state, provider, Purpose::Login))
+    {
+        Ok(site_nonce) => site_nonce,
+        Err(error) => return error_redirect(Some(provider), error),
+    };
 
     let redirect_url = match login_callback_url(provider) {
         Ok(url) => url,
@@ -134,13 +150,14 @@ pub async fn api_oauth_callback(
         Err(error) => return error_redirect(Some(provider), error),
     };
 
-    finish_login(state_app, provider, identity).await
+    finish_login(state_app, provider, identity, site_nonce).await
 }
 
 pub(crate) async fn finish_login(
     state_app: Arc<AppState>,
     provider: Provider,
     identity: OAuthIdentity,
+    site_nonce: Option<String>,
 ) -> Response {
     let conn = &mut match get_conn(&state_app.pool).await {
         Ok(conn) => conn,
@@ -150,6 +167,22 @@ pub(crate) async fn finish_login(
         }
     };
 
+    let user = match account_for(conn, provider, identity).await {
+        Ok(user) => user,
+        Err(error) => return error_redirect(Some(provider), error),
+    };
+
+    match site_nonce {
+        Some(nonce_hash) => redirect_with_login_code(&state_app, user.id, nonce_hash),
+        None => redirect_with_session(conn, user, provider).await,
+    }
+}
+
+async fn account_for(
+    conn: &mut diesel_async::AsyncPgConnection,
+    provider: Provider,
+    identity: OAuthIdentity,
+) -> Result<User, OAuthError> {
     let by_id = user_repository::find_user_by_provider_id(
         conn,
         provider.auth_provider(),
@@ -158,7 +191,7 @@ pub(crate) async fn finish_login(
     .await;
 
     if let Ok(user) = by_id {
-        return redirect_with_session(conn, user, provider).await;
+        return Ok(user);
     }
 
     if let Ok(user) = user_repository::find_user_by_email(conn, &identity.email).await {
@@ -172,37 +205,34 @@ pub(crate) async fn finish_login(
         .await
         {
             error!("failed to link provider to existing account: {e:?}");
-            return error_redirect(Some(provider), OAuthError::Session);
+            return Err(OAuthError::Session);
         }
 
-        return redirect_with_session(conn, user, provider).await;
+        return Ok(user);
     }
 
     let (github_id, google_id) = external_ids(provider, &identity.external_id);
 
-    let registration = user_controller::create_account(
-        state_app,
-        NewUser {
-            name: identity.name,
-            email: identity.email.clone(),
-            password_hash: None,
-            primary_provider: provider.auth_provider(),
-            github_id,
-            google_id,
-            avatar_url: identity.avatar_url,
-        },
-    )
-    .await;
+    let new_user = user_controller::validated_account(NewUser {
+        name: identity.name,
+        email: identity.email,
+        password_hash: None,
+        primary_provider: provider.auth_provider(),
+        github_id,
+        google_id,
+        avatar_url: identity.avatar_url,
+    })
+    .map_err(|e| {
+        error!("refused account data coming from OAuth: {e:?}");
+        OAuthError::Session
+    })?;
 
-    if let Err(e) = registration {
-        error!("failed to register user coming from OAuth: {e:?}");
-        return error_redirect(Some(provider), OAuthError::Session);
-    }
-
-    match user_repository::find_user_by_email(conn, &identity.email).await {
-        Ok(user) => redirect_with_session(conn, user, provider).await,
-        Err(_) => error_redirect(Some(provider), OAuthError::Session),
-    }
+    user_repository::register_user(conn, &new_user)
+        .await
+        .map_err(|e| {
+            error!("failed to register user coming from OAuth: {e}");
+            OAuthError::Session
+        })
 }
 
 #[utoipa::path(get, path = "/user/link/{provider}/callback", responses((status = OK)))]
@@ -220,6 +250,11 @@ pub async fn api_link_callback(
     let user_id = match state::validate(&params.state, provider, Purpose::Link, &headers) {
         Ok(Some(user_id)) => user_id,
         Ok(None) => return error_redirect(Some(provider), OAuthError::InvalidState),
+        Err(error) => return error_redirect(Some(provider), error),
+    };
+
+    let site_nonce = match state::site_nonce_hash(&params.state, provider, Purpose::Link) {
+        Ok(site_nonce) => site_nonce,
         Err(error) => return error_redirect(Some(provider), error),
     };
 
@@ -250,6 +285,10 @@ pub async fn api_link_callback(
         && owner.id != user_id
     {
         return link_redirect(provider, "already_linked");
+    }
+
+    if let Some(nonce_hash) = site_nonce {
+        return redirect_with_link_code(&state_app, user_id, provider, identity, nonce_hash);
     }
 
     if let Err(e) = user_repository::link_provider_account(
@@ -337,5 +376,6 @@ pub async fn api_auth_providers() -> Json<ProvidersResponse> {
             .into_iter()
             .map(Provider::slug)
             .collect(),
+        cookie_session: true,
     })
 }

@@ -7,6 +7,11 @@ pub struct AuthRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct LoginOptions {
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GithubUser {
     pub id: u64,
     pub login: String,

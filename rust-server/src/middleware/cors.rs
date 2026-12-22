@@ -31,11 +31,15 @@ pub fn allowed_origins_from(raw: Option<String>, frontend_url: Option<String>) -
     origins
 }
 
-pub fn cors_layer() -> CorsLayer {
-    let origins = allowed_origins_from(
+pub fn allowed_origins() -> Vec<String> {
+    allowed_origins_from(
         std::env::var(ORIGINS_VAR).ok(),
         std::env::var("FRONTEND_URL").ok(),
-    );
+    )
+}
+
+pub fn cors_layer() -> CorsLayer {
+    let origins = allowed_origins();
 
     if std::env::var(ORIGINS_VAR).is_err() {
         tracing::warn!("{ORIGINS_VAR} not set; allowing only {origins:?}");

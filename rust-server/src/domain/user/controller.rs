@@ -3,7 +3,10 @@ use std::sync::Arc;
 use axum::{
     Json,
     extract::{Path, State},
+    response::{IntoResponse, Response},
 };
+use chrono::Duration;
+use diesel_async::AsyncPgConnection;
 use hyper::{HeaderMap, StatusCode};
 use uuid::Uuid;
 use validator::Validate;
@@ -12,6 +15,7 @@ use crate::{
     controllers::{
         email::send_password_reset_email,
         jwt::{extract_claims_from_header, generate_jwt},
+        session_cookies::{SessionCookies, cookie_mode_requested, cookie_session, without_session},
         utils::{Sanitize, get_conn, hash_needs_migration, password_hash, password_verify},
     },
     models::{error::ApiError, state::AppState},
@@ -28,8 +32,9 @@ use super::service::get_user_notebook_permissions;
 #[utoipa::path(post, path = "/user/register", request_body = RegisterUser, responses((status = CREATED, body = String), (status = 401, body = ApiError)))]
 pub async fn api_register_user(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     input: Json<RegisterUser>,
-) -> Result<(StatusCode, Json<SessionResponse>), ApiError> {
+) -> Result<Response, ApiError> {
     let mut user_input = input.0;
     user_input.sanitize();
 
@@ -37,47 +42,59 @@ pub async fn api_register_user(
         return Err(ApiError::Request(errors.to_string()));
     }
 
-    create_account(state, user_input.into_account()).await
-}
-
-pub async fn create_account(
-    state: Arc<AppState>,
-    mut user_input: NewUser,
-) -> Result<(StatusCode, Json<SessionResponse>), ApiError> {
-    user_input.sanitize();
-
-    if let Err(errors) = user_input.validate() {
-        return Err(ApiError::Request(errors.to_string()));
-    }
+    let new_user = user_input.into_account();
 
     let conn = &mut get_conn(&state.pool)
         .await
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
-    let user = match repository::register_user(conn, &user_input).await {
-        Ok(user) => user,
-        Err(e) => return Err(ApiError::Database(e)),
-    };
+    let user = repository::register_user(conn, &new_user)
+        .await
+        .map_err(ApiError::Database)?;
+    let session = issue_session(conn, user).await?;
 
+    Ok((StatusCode::CREATED, deliver(session, &headers)).into_response())
+}
+
+pub fn validated_account(mut new_user: NewUser) -> Result<NewUser, ApiError> {
+    new_user.sanitize();
+
+    if let Err(errors) = new_user.validate() {
+        return Err(ApiError::Request(errors.to_string()));
+    }
+
+    Ok(new_user)
+}
+
+pub async fn issue_session(
+    conn: &mut AsyncPgConnection,
+    user: User,
+) -> Result<SessionResponse, ApiError> {
     let user_id = user.id;
     let token = generate_jwt(UserAuthInfo::from(user))?;
     let (_, refresh) = repository::issue(conn, user_id).await?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(SessionResponse {
-            access_token: token,
-            refresh_token: refresh,
-            expires_in_secs: crate::controllers::jwt::access_token_ttl_secs(),
-        }),
-    ))
+    Ok(SessionResponse {
+        access_token: token,
+        refresh_token: refresh,
+        expires_in_secs: crate::controllers::jwt::access_token_ttl_secs(),
+    })
+}
+
+fn deliver(session: SessionResponse, headers: &HeaderMap) -> Response {
+    if cookie_mode_requested(headers) {
+        cookie_session(&session)
+    } else {
+        Json(session).into_response()
+    }
 }
 
 #[utoipa::path(post, path = "/user/login", responses((status = OK, body = String), (status = 401, body = ApiError)))]
 pub async fn api_login_user(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(input): Json<LoginUser>,
-) -> Result<Json<SessionResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let mut user_input = input;
     user_input.sanitize();
 
@@ -123,30 +140,53 @@ pub async fn api_login_user(
         }
     }
 
-    let user_id = user.id;
-    let token = generate_jwt(UserAuthInfo::from(user))?;
-    let (_, refresh) = repository::issue(conn, user_id).await?;
+    let session = issue_session(conn, user).await?;
 
-    Ok(Json(SessionResponse {
-        access_token: token,
-        refresh_token: refresh,
-        expires_in_secs: crate::controllers::jwt::access_token_ttl_secs(),
-    }))
+    Ok(deliver(session, &headers))
 }
 
 #[utoipa::path(post, path = "/user/refresh", request_body = RefreshPayload, responses((status = CREATED, body = SessionResponse), (status = 401, body = ApiError)))]
 pub async fn api_refresh_session(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<RefreshPayload>,
-) -> Result<Json<SessionResponse>, ApiError> {
+    headers: HeaderMap,
+    payload: Option<Json<RefreshPayload>>,
+) -> Result<Response, ApiError> {
+    if let Some(Json(payload)) = payload {
+        let session = renew(&state, &payload.refresh_token).await?;
+
+        return Ok(deliver(session, &headers));
+    }
+
+    let token = SessionCookies::from_env()
+        .refresh(&headers)
+        .ok_or(ApiError::InvalidAuthorizationToken)?;
+
+    // A token that arrived in a cookie never goes back in a body the page can read.
+    match renew(&state, &token).await {
+        Ok(session) => Ok(cookie_session(&session)),
+        Err(e @ (ApiError::InvalidAuthorizationToken | ApiError::NotActiveUser)) => {
+            Ok(without_session(e.into_response()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// How long a rotated token may still be presented by another tab that read it
+/// before the new one arrived. After that, it is a leaked token being reused.
+const ROTATION_GRACE_SECS: i64 = 30;
+
+async fn renew(state: &AppState, token: &str) -> Result<SessionResponse, ApiError> {
     let conn = &mut get_conn(&state.pool)
         .await
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
-    let current = repository::find_by_token(conn, &payload.refresh_token).await?;
+    let current = repository::find_by_token(conn, token).await?;
+    let now = chrono::Utc::now();
+    let just_rotated = current.rotated_within(now, Duration::seconds(ROTATION_GRACE_SECS));
+    let concurrent = just_rotated && repository::replacement_usable(conn, &current).await?;
 
-    if !current.usable(chrono::Utc::now()) {
-        if current.replaced_by.is_some() {
+    if !current.usable(now) && !concurrent {
+        if current.replaced_by.is_some() && !just_rotated {
             tracing::warn!(
                 "reuse of rotated refresh token for user {}; revoking sessions",
                 current.user_id
@@ -166,31 +206,59 @@ pub async fn api_refresh_session(
         return Err(ApiError::NotActiveUser);
     }
 
+    if concurrent {
+        return issue_session(conn, user).await;
+    }
+
     let (_, refresh) = repository::rotate(conn, &current).await?;
     let token = generate_jwt(UserAuthInfo::from(user))?;
 
-    Ok(Json(SessionResponse {
+    Ok(SessionResponse {
         access_token: token,
         refresh_token: refresh,
         expires_in_secs: crate::controllers::jwt::access_token_ttl_secs(),
-    }))
+    })
 }
 
 #[utoipa::path(post, path = "/user/logout", request_body = RefreshPayload, responses((status = CREATED), (status = 401, body = ApiError)))]
 pub async fn api_logout(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<RefreshPayload>,
-) -> Result<StatusCode, ApiError> {
+    headers: HeaderMap,
+    payload: Option<Json<RefreshPayload>>,
+) -> Result<Response, ApiError> {
+    let from_cookie = SessionCookies::from_env().refresh(&headers);
+    let by_cookie = cookie_mode_requested(&headers) || from_cookie.is_some();
+    let token = payload
+        .map(|Json(payload)| payload.refresh_token)
+        .or(from_cookie);
+
+    let ended = match token {
+        Some(token) => end_session(&state, &token).await,
+        None if by_cookie => Ok(()),
+        None => Err(ApiError::InvalidAuthorizationToken),
+    };
+
+    // The page cannot delete these cookies itself, so they go even on failure.
+    if by_cookie {
+        return Ok(without_session(
+            ended.map(|()| StatusCode::OK).into_response(),
+        ));
+    }
+
+    ended.map(|()| StatusCode::OK.into_response())
+}
+
+async fn end_session(state: &AppState, token: &str) -> Result<(), ApiError> {
     let conn = &mut get_conn(&state.pool)
         .await
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
-    if let Ok(current) = repository::find_by_token(conn, &payload.refresh_token).await {
+    if let Ok(current) = repository::find_by_token(conn, token).await {
         repository::revoke(conn, current.id).await?;
         state.sessions.invalidate(current.user_id);
     }
 
-    Ok(StatusCode::OK)
+    Ok(())
 }
 
 #[utoipa::path(patch, path = "/user/update", request_body = UpdateUser, responses((status = OK), (status = 401, body = ApiError)))]

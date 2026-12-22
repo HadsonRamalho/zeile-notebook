@@ -108,6 +108,7 @@ async fn run() -> Result<(), BootError> {
     crate::bootstrap::init_tracing();
 
     crate::sec::catalog::init();
+    crate::middleware::rate_limit::warn_without_proxy_secret();
 
     #[cfg(feature = "embedded-pg")]
     let _embedded_pg = crate::embedded_pg::ensure_running().await;
