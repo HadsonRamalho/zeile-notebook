@@ -36,6 +36,7 @@ tabela; os `.env.example` são o template a copiar.
 |---|---|---|---|
 | `FRONTEND_URL` | pública | sim | URL pública do frontend, para redirecionamento pós-OAuth |
 | `CORS_ALLOWED_ORIGINS` | pública | não | origens permitidas por CORS, separadas por vírgula; sem ela só localhost e `FRONTEND_URL` |
+| `ZEILE_PROXY_SECRET` | secreta | não | segredo compartilhado com o servidor do site, mínimo de 32 caracteres. Com ele, o IP que o site repassa vale nos limites por endereço; sem ele, vale o IP da conexão ([security.md](security.md)) |
 | `API_URL` | pública | sim | URL pública do backend, para callback de OAuth |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | secreta | não | provedor OAuth GitHub; sem os dois, não aparece em `GET /api/auth/providers` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | secreta | não | provedor OAuth Google, mesma regra |

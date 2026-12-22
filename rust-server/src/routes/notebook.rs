@@ -7,7 +7,10 @@ use utoipa_axum::router::OpenApiRouter;
 use crate::{
     controllers::{
         permissions::{api_get_notebook_capabilities, require_permission},
-        websocket::{websocket_combined_handler, websocket_handler, websocket_presence_handler},
+        websocket::{
+            api_issue_ws_ticket, websocket_combined_handler, websocket_handler,
+            websocket_presence_handler,
+        },
     },
     domain::{
         activity::controller::{api_list_activity, api_record_edit},
@@ -160,6 +163,7 @@ pub async fn notebook_routes(app_state: Arc<AppState>) -> OpenApiRouter<Arc<AppS
         .route("/{id}/snapshots/{snapshot_id}", delete(api_delete_snapshot))
         .route("/search/", get(api_search_notebooks))
         .route("/search/ranked/", get(api_search_notebooks_ranked))
+        .route("/{id}/ws-ticket", post(api_issue_ws_ticket))
         .route("/ws/{notebook_id}", get(websocket_handler))
         .route("/ws/presence/{id}", get(websocket_presence_handler))
         // combined socket: sync + presence on a single connection

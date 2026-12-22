@@ -4,7 +4,10 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::controllers::{jwt::get_jwt_secret_from_env, utils::get_var_from_env};
+use crate::controllers::{
+    jwt::get_jwt_secret_from_env, session_cookies::SessionCookies, utils::get_var_from_env,
+};
+use crate::domain::user::{generate_token, token_hash};
 
 use super::provider::{OAuthError, Provider};
 
@@ -25,6 +28,10 @@ pub struct StateClaims {
     pub nonce: String,
     pub sub: Option<Uuid>,
     pub exp: usize,
+    /// Started by the site for a session in cookies: `nonce` is then the hash of
+    /// a secret that only the browser holds, checked when the code is redeemed.
+    #[serde(default)]
+    pub site: bool,
 }
 
 pub struct Challenge {
@@ -39,17 +46,44 @@ pub fn issue(
 ) -> Result<Challenge, OAuthError> {
     let nonce = nonce();
 
+    Ok(Challenge {
+        state: sign(provider, purpose, user_id, nonce.clone(), false)?,
+        set_cookie: cookie(&nonce, TTL_SECS),
+    })
+}
+
+pub fn issue_for_site(
+    provider: Provider,
+    purpose: Purpose,
+    user_id: Option<Uuid>,
+) -> Result<Challenge, OAuthError> {
+    let nonce = generate_token();
+
+    Ok(Challenge {
+        state: sign(provider, purpose, user_id, token_hash(&nonce), true)?,
+        set_cookie: SessionCookies::from_env().set_oauth_nonce(&nonce),
+    })
+}
+
+fn sign(
+    provider: Provider,
+    purpose: Purpose,
+    user_id: Option<Uuid>,
+    nonce: String,
+    site: bool,
+) -> Result<String, OAuthError> {
     let claims = StateClaims {
         prov: provider.slug().to_string(),
         purpose,
-        nonce: nonce.clone(),
+        nonce,
         sub: user_id,
         exp: (chrono::Utc::now().timestamp() + TTL_SECS) as usize,
+        site,
     };
 
     let secret = get_jwt_secret_from_env().map_err(|_| OAuthError::Unavailable)?;
 
-    let state = encode(
+    encode(
         &Header::default(),
         &claims,
         &EncodingKey::from_secret(secret.as_ref()),
@@ -57,20 +91,10 @@ pub fn issue(
     .map_err(|e| {
         tracing::error!("failed to sign the OAuth state: {e}");
         OAuthError::Unavailable
-    })?;
-
-    Ok(Challenge {
-        state,
-        set_cookie: cookie(&nonce, TTL_SECS),
     })
 }
 
-pub fn validate(
-    state: &str,
-    provider: Provider,
-    purpose: Purpose,
-    headers: &HeaderMap,
-) -> Result<Option<Uuid>, OAuthError> {
+fn verify(state: &str, provider: Provider, purpose: Purpose) -> Result<StateClaims, OAuthError> {
     let secret = get_jwt_secret_from_env().map_err(|_| OAuthError::Unavailable)?;
 
     let claims = decode::<StateClaims>(
@@ -87,6 +111,33 @@ pub fn validate(
 
     if purpose == Purpose::Link && claims.sub.is_none() {
         return Err(OAuthError::InvalidState);
+    }
+
+    Ok(claims)
+}
+
+/// The hash the browser has to match later, when the site started the flow.
+/// `None` for a flow whose session goes in the URL, checked by `validate`.
+pub fn site_nonce_hash(
+    state: &str,
+    provider: Provider,
+    purpose: Purpose,
+) -> Result<Option<String>, OAuthError> {
+    let claims = verify(state, provider, purpose)?;
+
+    Ok(claims.site.then_some(claims.nonce))
+}
+
+pub fn validate(
+    state: &str,
+    provider: Provider,
+    purpose: Purpose,
+    headers: &HeaderMap,
+) -> Result<Option<Uuid>, OAuthError> {
+    let claims = verify(state, provider, purpose)?;
+
+    if claims.site {
+        return Ok(claims.sub);
     }
 
     match cookie_nonce(headers) {

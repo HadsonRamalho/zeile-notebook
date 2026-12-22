@@ -14,6 +14,7 @@ use diesel_async::pooled_connection::deadpool::Pool;
 use hyper::StatusCode;
 use uuid::Uuid;
 
+use crate::controllers::session_cookies::{is_session_route, needs_renewal};
 use crate::domain::user::UserRole;
 use crate::models::error::ApiError;
 use crate::models::jwt::Claims;
@@ -131,15 +132,26 @@ pub async fn validate_session(
 /// Rejects a token that decodes but whose account no longer exists, is
 /// inactive, or had its password changed. A request without a token, or
 /// with a token that doesn't even decode, passes through: the route decides
-/// whether to accept it as anonymous.
+/// whether to accept it as anonymous. The exception is a session cookie waiting
+/// to be renewed, which gets a 401 so the client renews and tries again.
 pub async fn enforce_session(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Ok((_, claims)) =
-        crate::controllers::jwt::extract_claims_from_header(request.headers()).await
-    else {
+    let headers = request.headers();
+    let path = request.uri().path();
+    let by_cookie = !headers.contains_key(hyper::header::AUTHORIZATION);
+
+    if by_cookie && is_session_route(path) {
+        return next.run(request).await;
+    }
+
+    let Ok((_, claims)) = crate::controllers::jwt::extract_claims_from_header(headers).await else {
+        if path.starts_with("/api/") && needs_renewal(headers) {
+            return ApiError::InvalidAuthorizationToken.into_response();
+        }
+
         return next.run(request).await;
     };
 

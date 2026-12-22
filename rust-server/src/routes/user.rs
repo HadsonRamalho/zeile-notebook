@@ -14,6 +14,7 @@ use crate::{
             api_auth_methods, api_link_callback, api_link_start, api_oauth_callback,
             api_oauth_login, api_unlink,
         },
+        oauth::site::{api_link_confirm, api_oauth_exchange},
     },
     models::state::AppState,
 };
@@ -64,5 +65,13 @@ pub async fn user_routes() -> OpenApiRouter<Arc<AppState>> {
         .route("/auth/methods", get(api_auth_methods))
         .route("/link/{provider}", post(api_link_start).delete(api_unlink))
         .route("/link/{provider}/callback", get(api_link_callback))
+        .route("/link/{provider}/confirm", post(api_link_confirm))
+        .route(
+            "/oauth/exchange",
+            post(api_oauth_exchange).route_layer(crate::rate_limit!(
+                "oauth-exchange",
+                crate::middleware::rate_limit::LOGIN
+            )),
+        )
         .route("/auth/callback/{provider}", get(api_oauth_callback))
 }

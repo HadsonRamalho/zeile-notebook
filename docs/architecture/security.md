@@ -55,8 +55,53 @@ menos. Sem conta válida, continua a cota de 10 por minuto por IP e rota (`JUDGE
 Taxa e **concorrência** são complementares. Uma conta pode ter até 20 execuções rodando ou na fila;
 acima disso a resposta é o mesmo 429 com `Retry-After` ([sandbox.md](sandbox.md)).
 
-O IP é sempre o da conexão, no rate limit e nos logs de execução. `X-Forwarded-For` não é lido: quem
+O IP é o da conexão, no rate limit e nos logs de execução. `X-Forwarded-For` não é lido: quem
 escreve o cabeçalho é o cliente. Atrás de um proxy reverso, o IP visto é o do proxy.
+
+A exceção é a chamada repassada pelo servidor do site. Quando `x-zeile-proxy-secret` confere com
+`ZEILE_PROXY_SECRET` (comparação em tempo constante), vale o endereço de `x-real-ip`. Sem a variável,
+ou com menos de 32 caracteres, o servidor avisa no log ao iniciar e continua usando o IP da conexão.
+
+## Sessão em cookies que a página não lê 🔴
+
+O site chama a API pelo próprio endereço, então os cookies são de primeira parte. O cliente pede esse
+modo com `x-zeile-session: cookie` no login, no cadastro e na renovação; a resposta traz só
+`expiresInSecs`. `cookieSession: true` em `GET /api/auth/providers` indica que o servidor sabe fazer isso.
+
+| Cookie | Conteúdo | Validade |
+|---|---|---|
+| `__Host-zeile_access` | token de acesso | 15 min |
+| `__Host-zeile_refresh` | token de renovação | 30 dias |
+| `__Host-zeile_oauth` | segredo que liga o login ao navegador | 10 min |
+
+Todos são `HttpOnly`, `Secure`, `SameSite=Strict` e sem `Domain`. `Strict` serve porque nenhuma página
+depende da sessão na navegação: ela só é usada em chamadas que a própria página faz. Quando
+`FRONTEND_URL` não é `https`, os nomes perdem o prefixo `__Host-` e os cookies perdem `Secure`.
+
+Regras que o servidor garante:
+
+- token que chegou em cookie nunca volta no corpo da resposta;
+- com `Authorization` presente, os cookies são ignorados;
+- mudança de estado com cookie de sessão, ou pedindo cookies, exige `Origin` conhecido; sem `Origin`, 403;
+- WebSocket com `Origin` desconhecido recebe 403;
+- cookie de renovação sem o de acesso responde 401, em vez de tratar a pessoa como visitante;
+- renovação repetida em até 30 s (duas abas) recebe outra sessão. Depois disso, o reuso encerra todas.
+
+**WebSocket.** Conecta direto à API, onde esses cookies não existem. O cliente pede
+`POST /api/notebook/{id}/ws-ticket` e envia `zeile_ticket, <tíquete>` em `Sec-WebSocket-Protocol`. O
+tíquete vale 30 s, uma vez, para aquela pessoa e aquele caderno. Cada reconexão pede outro.
+
+**OAuth.** Com `?session=cookie` no início, o retorno leva ao site um código de uso único (60 s) no
+lugar dos tokens. `POST /api/user/oauth/exchange` troca o código pela sessão, só no navegador que tem
+`__Host-zeile_oauth`. O vínculo de conta segue o mesmo desenho e termina em
+`POST /api/user/link/{provider}/confirm`, que também confere a pessoa autenticada.
+
+Tíquetes e códigos ficam na memória do processo. Reiniciar o servidor os descarta, e o cliente pede outros.
+
+**Esquema anterior.** `Authorization: Bearer`, tokens no corpo e tokens na URL do OAuth continuam
+aceitos. O prazo para o site deixar de usá-los é de 30 dias depois da publicação dos cookies. O
+aplicativo desktop continua com `Bearer`: ele serve a página por `http` em `127.0.0.1`, onde nem toda
+webview aceita cookies `Secure`.
 
 ## Erro de infraestrutura nunca vaza no 500 🔴
 
@@ -75,6 +120,8 @@ nova, não "sempre foi proibido".
 
 ## Mudou X ⇒ verifique Y
 
+- Rota nova que inicia, renova ou encerra sessão ⇒ entra em `SESSION_ROUTES`
+  (`controllers/session_cookies.rs`), para um cookie vencido não bloquear um login novo.
 - O navegador passa a acessar um endereço novo ⇒ inclua em `lib/security-headers.mjs`; os testes de
   navegador falham se ele faltar.
 - Rota nova que aceita payload grande (upload, import) ⇒ body limit dedicado nessa rota

@@ -64,7 +64,7 @@ async fn provider_login(owner: &Owner, external_id: &str, email: &str) -> Uuid {
         email_verified: true,
         avatar_url: None,
     };
-    let response = finish_login(owner.state.clone(), Provider::Google, identity).await;
+    let response = finish_login(owner.state.clone(), Provider::Google, identity, None).await;
     let location = response.headers()["location"].to_str().expect("location");
     let token = location
         .split_once("token=")

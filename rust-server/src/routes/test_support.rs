@@ -160,6 +160,10 @@ impl Owner {
         })
     }
 
+    pub fn access_token(&self) -> &str {
+        &self.token
+    }
+
     pub async fn request(
         &self,
         method: &str,

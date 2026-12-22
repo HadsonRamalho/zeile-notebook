@@ -7,6 +7,7 @@ use diesel_async::{AsyncPgConnection, pooled_connection::deadpool::Pool};
 use thiserror::Error;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+use crate::controllers::one_time::OneTimeStore;
 use crate::controllers::sync::{PresenceRegistry, SyncRegistry};
 use crate::models::state::AppState;
 use crate::routes::establish_connection;
@@ -20,6 +21,9 @@ const DEFAULT_JUDGE_CONCURRENCY: usize = 2;
 /// every case times out: 200 cases x 5 s for the submission, 200 x 1 s for the
 /// reference and 2 x 120 s of compilation make 1440 s.
 const DEFAULT_EVALUATION_LIMIT_SECS: u64 = 1500;
+
+const WS_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const OAUTH_CODE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -194,6 +198,9 @@ pub fn build_state(pool: Pool<AsyncPgConnection>) -> Result<Arc<AppState>, BootE
         judging: Default::default(),
         sessions: Arc::new(crate::controllers::session::SessionCache::new()),
         shutdown: crate::shutdown::Shutdown::new(),
+        ws_tickets: OneTimeStore::new(WS_TICKET_TTL),
+        oauth_logins: OneTimeStore::new(OAUTH_CODE_TTL),
+        oauth_links: OneTimeStore::new(OAUTH_CODE_TTL),
     }))
 }
 

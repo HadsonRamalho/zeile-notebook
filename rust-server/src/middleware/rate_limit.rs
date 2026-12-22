@@ -187,17 +187,58 @@ impl RateLimit {
     }
 }
 
+pub const PROXY_SECRET_VAR: &str = "ZEILE_PROXY_SECRET";
+pub const PROXY_SECRET_HEADER: &str = "x-zeile-proxy-secret";
+const FORWARDED_IP_HEADER: &str = "x-real-ip";
+const MIN_PROXY_SECRET_LEN: usize = 32;
+
+/// Shared with the site's server. `None` when unset or too short to be a secret.
+pub fn proxy_secret() -> Option<String> {
+    std::env::var(PROXY_SECRET_VAR)
+        .ok()
+        .map(|secret| secret.trim().to_string())
+        .filter(|secret| secret.len() >= MIN_PROXY_SECRET_LEN)
+}
+
+pub fn warn_without_proxy_secret() {
+    if proxy_secret().is_none() {
+        tracing::warn!(
+            "{PROXY_SECRET_VAR} not set or shorter than {MIN_PROXY_SECRET_LEN} characters; \
+             limits by address count requests forwarded by the site under the proxy's address"
+        );
+    }
+}
+
+fn forwarded_ip(headers: &hyper::HeaderMap, secret: Option<&str>) -> Option<std::net::IpAddr> {
+    let received = headers.get(PROXY_SECRET_HEADER)?.to_str().ok()?;
+
+    if !crate::controllers::shutdown::tokens_match(secret?, received) {
+        return None;
+    }
+
+    headers
+        .get(FORWARDED_IP_HEADER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// The address of the connection itself. Forwarding headers are written by the
-/// client, so they never identify one.
-pub fn client_ip(peer: SocketAddr) -> String {
-    peer.ip().to_string()
+/// client, so one only counts next to the secret that proves the request came
+/// through the site's own server.
+pub fn client_ip(peer: SocketAddr, headers: &hyper::HeaderMap) -> String {
+    forwarded_ip(headers, proxy_secret().as_deref())
+        .unwrap_or_else(|| peer.ip())
+        .to_string()
 }
 
 pub fn client_key(request: &Request) -> String {
     request
         .extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|info| client_ip(info.0))
+        .map(|info| client_ip(info.0, request.headers()))
         .unwrap_or_else(|| "no-origin".to_string())
 }
 
@@ -290,6 +331,41 @@ mod tests {
     use super::*;
 
     const TEST: Quota = Quota::new(3, 60);
+    const SECRET: &str = "a-secret-shared-with-the-site-server";
+
+    fn forwarded(secret: Option<&str>, ip: &str) -> hyper::HeaderMap {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert(FORWARDED_IP_HEADER, ip.parse().expect("header"));
+        if let Some(secret) = secret {
+            headers.insert(PROXY_SECRET_HEADER, secret.parse().expect("header"));
+        }
+        headers
+    }
+
+    #[test]
+    fn the_forwarded_address_counts_only_with_the_right_secret() {
+        let ip = "203.0.113.7";
+
+        assert_eq!(
+            forwarded_ip(&forwarded(Some(SECRET), ip), Some(SECRET)),
+            ip.parse().ok()
+        );
+        assert_eq!(forwarded_ip(&forwarded(None, ip), Some(SECRET)), None);
+        assert_eq!(
+            forwarded_ip(&forwarded(Some("another"), ip), Some(SECRET)),
+            None
+        );
+        assert_eq!(forwarded_ip(&forwarded(Some(SECRET), ip), None), None);
+        assert_eq!(forwarded_ip(&forwarded(Some(""), ip), None), None);
+    }
+
+    #[test]
+    fn a_forwarded_value_that_is_not_an_address_is_ignored() {
+        assert_eq!(
+            forwarded_ip(&forwarded(Some(SECRET), "anything"), Some(SECRET)),
+            None
+        );
+    }
 
     #[test]
     fn allows_up_to_the_ceiling_and_blocks_after() {
