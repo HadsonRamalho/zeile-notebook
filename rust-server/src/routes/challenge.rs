@@ -34,17 +34,11 @@ pub async fn challenge_routes() -> OpenApiRouter<Arc<AppState>> {
         .route("/{id}/reference/{language}", delete(api_delete_reference))
         .route(
             "/{id}/submit",
-            post(api_submit).route_layer(crate::rate_limit!(
-                "challenge-submit",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(api_submit).route_layer(crate::execution_limit!("challenge-submit")),
         )
         .route(
             "/{id}/run",
-            post(api_run_samples).route_layer(crate::rate_limit!(
-                "challenge-run",
-                crate::middleware::rate_limit::JUDGE
-            )),
+            post(api_run_samples).route_layer(crate::execution_limit!("challenge-run")),
         )
         .route("/{id}/submissions", get(api_list_my_submissions))
         .route("/{id}/leaderboard", get(api_leaderboard))

@@ -22,6 +22,27 @@ disso o grupo de processos é encerrado e a execução volta como erro de execu�
 (`runtime_error`), com o que coube e o aviso `OUTPUT_LIMIT_NOTICE` no início de `stderr`. Não há
 status próprio no contrato. O log do servidor registra só o tamanho das saídas.
 
+### Vagas, tempo total e limpeza
+
+- **Vagas.** `JUDGE_CONCURRENCY` limita as execuções simultâneas do servidor. Uma conta usa no máximo
+  metade delas (e pelo menos uma); o resto espera na fila da própria conta, sem ocupar a fila comum
+  (`executor/slots.rs`). A taxa por conta está em [security.md](security.md).
+- **Tempo total de uma avaliação.** `JUDGE_EVALUATION_LIMIT_SECS`, 1500 s por padrão. A conta parte do
+  maior desafio gerado com o limite de tempo padrão, no pior caso: 200 casos × 5 s da submissão, 200 × 1 s
+  da referência e 2 compilações de até 120 s somam 1440 s. Passou disso, a submissão termina como `error`
+  com a mensagem do limite. O tempo na fila não conta. Nas amostras, os casos que sobram voltam como
+  `TLE` com a mesma mensagem.
+- **Submissões interrompidas.** Cada servidor renova `heartbeat_at` das submissões que estão com ele, na
+  fila ou em execução, a cada 30 s. Ao iniciar, e depois a cada 30 s, ele encerra como `error` as
+  pendentes sem renovação há 2 minutos. Assim um servidor não encerra as de outro que divide o mesmo
+  banco. Se um resultado atrasado chegar, ele substitui o erro.
+- **Limpeza.** `files/` perde a cada 20 minutos as pastas paradas há mais de 20 minutos, exceto as que
+  uma compilação ou execução está usando (`executor/in_use.rs`) e o cache de compilação. O cache tem teto próprio
+  (`ZEILE_BUILD_CACHE_MAX_MB`), conferido a cada 5 minutos: acima dele, novas compilações usam um cache
+  privado, as que estão em andamento terminam, e então sai o cache inteiro da ferramenta que mais
+  ocupa. O registro de uso fica na memória do processo: cada servidor precisa do seu próprio
+  `files/` e do seu próprio cache.
+
 Este é o lado de referência: qualquer garantia nova do lado cliente que pretenda ter paridade
 com o servidor testa a hipótese contra este parágrafo primeiro.
 

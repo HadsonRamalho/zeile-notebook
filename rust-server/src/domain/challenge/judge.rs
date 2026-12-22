@@ -8,6 +8,7 @@ use serde_json::Value;
 use tracing::{error, warn};
 use uuid::Uuid;
 
+use crate::executor::slots::Ticket;
 use crate::executor::{ExecVerdict, compile_code, run_compiled};
 use crate::file::RunLimits;
 use crate::models::state::AppState;
@@ -123,19 +124,36 @@ impl Judgement {
     }
 }
 
-pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
-    let permit = state.judge_semaphore.clone().acquire_owned().await;
-    if permit.is_err() {
+pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid, ticket: Ticket) {
+    let _tracked = state.judging.track(submission_id);
+
+    let Some(_permit) = ticket.start().await else {
         settle(&state, submission_id, async {
             Judgement::error("Avaliação indisponível no momento")
         })
         .await;
         return;
-    }
+    };
 
+    let limit = state.evaluation_limit;
     // On the heap: every wrapper around this future would copy it on the stack.
     let evaluation = Box::pin(evaluate(&state, submission_id));
-    settle(&state, submission_id, evaluation).await;
+    settle(&state, submission_id, async {
+        tokio::time::timeout(limit, evaluation)
+            .await
+            .unwrap_or_else(|_| {
+                warn!("judge: evaluation of {submission_id} exceeded {limit:?}");
+                Judgement::error(time_budget_message(limit))
+            })
+    })
+    .await;
+}
+
+pub fn time_budget_message(limit: Duration) -> String {
+    format!(
+        "A avaliação passou do tempo total permitido ({} s, somando compilação e todos os casos) e foi interrompida",
+        limit.as_secs()
+    )
 }
 
 /// Stores whatever the evaluation produced. A panic inside it becomes an error
@@ -382,4 +400,4 @@ async fn evaluate(state: &AppState, submission_id: Uuid) -> Judgement {
 
 #[cfg(test)]
 #[path = "judge_tests.rs"]
-mod tests;
+pub(super) mod tests;

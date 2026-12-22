@@ -1,4 +1,4 @@
-use super::{generate_property_inputs, judge_submission};
+use super::generate_property_inputs;
 use crate::domain::challenge::dto::{CreateChallengeRequest, UpdateChallengeRequest};
 use crate::domain::challenge::entity::{Submission, SubmissionStatus};
 use crate::models::state::AppState;
@@ -140,7 +140,12 @@ fn saving_accepts_specs_within_the_limits() {
     }
 }
 
-async fn state_with_database() -> Option<Arc<AppState>> {
+async fn judge_submission(state: Arc<AppState>, submission: Uuid) {
+    let ticket = state.executions.admit(Uuid::new_v4()).expect("ticket");
+    super::judge_submission(state, submission, ticket).await;
+}
+
+pub(in crate::domain::challenge) async fn state_with_database() -> Option<Arc<AppState>> {
     let url = crate::test_toolchain::database_url()?;
     crate::db_migrations::ensure_test_database_migrated(&url);
     let pool = Pool::builder(AsyncDieselConnectionManager::<AsyncPgConnection>::new(url))
@@ -150,7 +155,7 @@ async fn state_with_database() -> Option<Arc<AppState>> {
     Some(crate::bootstrap::build_state(pool).expect("test state"))
 }
 
-async fn execute(state: &AppState, sql: String) {
+pub(in crate::domain::challenge) async fn execute(state: &AppState, sql: String) {
     let mut conn = state.pool.get().await.expect("test connection");
     diesel::sql_query(sql)
         .execute(&mut conn)
@@ -159,7 +164,11 @@ async fn execute(state: &AppState, sql: String) {
 }
 
 /// Writes straight to the database, as a challenge saved before the limits.
-async fn stored_submission(state: &AppState, judge_mode: &str, spec: Value) -> (Uuid, Uuid) {
+pub(in crate::domain::challenge) async fn stored_submission(
+    state: &AppState,
+    judge_mode: &str,
+    spec: Value,
+) -> (Uuid, Uuid) {
     let challenge = Uuid::new_v4();
     let submission = Uuid::new_v4();
     execute(
@@ -181,7 +190,11 @@ async fn stored_submission(state: &AppState, judge_mode: &str, spec: Value) -> (
     (challenge, submission)
 }
 
-async fn finished(state: &AppState, challenge: Uuid, submission: Uuid) -> Submission {
+pub(in crate::domain::challenge) async fn finished(
+    state: &AppState,
+    challenge: Uuid,
+    submission: Uuid,
+) -> Submission {
     let mut conn = state.pool.get().await.expect("test connection");
     let stored = super::repository::get_submission(&mut conn, submission)
         .await
@@ -290,6 +303,43 @@ async fn the_api_refuses_a_case_above_the_limit() {
 
     assert_eq!(refused, hyper::StatusCode::BAD_REQUEST, "{body}");
     assert!(body.to_string().contains("500 casos de teste"), "{body}");
+}
+
+#[tokio::test]
+async fn an_evaluation_past_the_total_time_ends_with_a_clear_error() {
+    if !crate::test_toolchain::ready(crate::test_toolchain::CPP) {
+        return;
+    }
+    let Some(mut state) = state_with_database().await else {
+        return;
+    };
+    // Each case alone may take 30 s, so only the total can end this evaluation.
+    Arc::get_mut(&mut state)
+        .expect("state is not shared yet")
+        .evaluation_limit = std::time::Duration::from_secs(6);
+
+    let (challenge, submission) = stored_submission(&state, "io", json!({})).await;
+    for statement in [
+        format!("UPDATE challenges SET time_limit_ms = 30000 WHERE id = '{challenge}'"),
+        format!(
+            "UPDATE challenge_submissions SET code = \
+             'int main() {{ volatile int i = 0; while (true) {{ i = i + 1; }} }}' \
+             WHERE id = '{submission}'"
+        ),
+        format!(
+            "INSERT INTO challenge_test_cases (id, challenge_id, input, expected) \
+             SELECT gen_random_uuid(), '{challenge}', '1', '1' FROM generate_series(1, 2)"
+        ),
+    ] {
+        execute(&state, statement).await;
+    }
+
+    judge_submission(state.clone(), submission).await;
+
+    let stored = finished(&state, challenge, submission).await;
+    assert_eq!(stored.status, SubmissionStatus::Error);
+    let message = stored.error_message.expect("message");
+    assert!(message.contains("tempo total permitido"), "{message}");
 }
 
 mod result_storage {

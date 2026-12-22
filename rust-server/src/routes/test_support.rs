@@ -84,12 +84,19 @@ pub struct Owner {
     pub user_id: uuid::Uuid,
     pub notebook_id: uuid::Uuid,
     pub router: axum::Router,
+    pub state: std::sync::Arc<crate::models::state::AppState>,
     token: String,
 }
 
 impl Owner {
     /// `None` when there is no test database, in which case the test is skipped.
     pub async fn create() -> Option<Self> {
+        Self::create_with(|_| {}).await
+    }
+
+    pub async fn create_with(
+        configure: impl FnOnce(&mut crate::models::state::AppState),
+    ) -> Option<Self> {
         use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 
         let url = crate::test_toolchain::database_url()?;
@@ -139,13 +146,16 @@ impl Owner {
         CRYPTO.call_once(|| {
             bootstrap::install_crypto_provider().expect("crypto provider");
         });
-        let state =
+        let mut state =
             bootstrap::build_state(bootstrap::build_pool(url).expect("pool")).expect("state");
+
+        configure(std::sync::Arc::get_mut(&mut state).expect("state is not shared yet"));
 
         Some(Self {
             user_id,
             notebook_id,
-            router: build_router(state).await,
+            router: build_router(state.clone()).await,
+            state,
             token,
         })
     }
@@ -160,9 +170,23 @@ impl Owner {
         let [a, b, c, ..] = *self.user_id.as_bytes();
         let peer = std::net::SocketAddr::from(([10, a, b, c], 5000));
 
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
+        self.request_from(peer, &[], method, path, body).await
+    }
+
+    pub async fn request_from(
+        &self,
+        peer: std::net::SocketAddr,
+        headers: &[(&str, &str)],
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+
+        let request = request
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {}", self.token))
             .extension(axum::extract::ConnectInfo(peer))
