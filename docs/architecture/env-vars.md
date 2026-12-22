@@ -64,6 +64,12 @@ tabela; os `.env.example` são o template a copiar.
 | `GO_PATH` / `ZIG_PATH` / `CPP_PATH` | pública | não | caminho dos compiladores, default resolve do sistema |
 | `ZEILE_BUILD_CACHE` | pública | não (default `files/.build-cache`) | cache de compilação Go/Zig montado read-write no sandbox, compartilhado entre sessões — sem ele, cada sessão recompila a stdlib |
 
+### Testes
+
+| Variável | Pública/secreta | Obrigatória | Descrição |
+|---|---|---|---|
+| `ZEILE_REQUIRE_TOOLCHAINS` | pública | não | ligada no CI: ferramenta ou banco ausente reprova o teste em vez de pulá-lo ([testing.md](testing.md)) |
+
 ### Operabilidade
 
 | Variável | Pública/secreta | Obrigatória | Descrição |

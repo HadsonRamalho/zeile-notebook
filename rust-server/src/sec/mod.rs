@@ -599,6 +599,7 @@ pub fn verify_zig_code(code: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_toolchain::{self, Tool};
 
     const GO_HELLO: &str = r#"package main
 
@@ -783,19 +784,11 @@ func main() { fmt.Println("hello") }
         );
     }
 
-    fn clang_available() -> bool {
-        std::process::Command::new("sh")
-            .args(["-c", "command -v clang++"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
     fn preprocess_p(dir: &std::path::Path, file_name: &str, source: &str) -> String {
         let source_path = dir.join(file_name);
         std::fs::write(&source_path, source).expect("write fixture");
 
-        let output = std::process::Command::new("clang++")
+        let output = std::process::Command::new(test_toolchain::cpp_compiler())
             .args(["-E", "-P", "-std=c++20", file_name])
             .current_dir(dir)
             .output()
@@ -817,8 +810,7 @@ func main() { fmt.Println("hello") }
 
     #[test]
     fn clang_preprocessing_exposes_a_macro_reconstructed_call() {
-        if !clang_available() {
-            eprintln!("clang++ missing; test skipped");
+        if !test_toolchain::ready(&[Tool::Clang]) {
             return;
         }
 
@@ -838,8 +830,7 @@ func main() { fmt.Println("hello") }
 
     #[test]
     fn diffing_is_not_fooled_by_a_forged_line_directive() {
-        if !clang_available() {
-            eprintln!("clang++ missing; test skipped");
+        if !test_toolchain::ready(&[Tool::Clang]) {
             return;
         }
 
@@ -865,8 +856,7 @@ func main() { fmt.Println("hello") }
 
     #[test]
     fn diffing_is_not_fooled_by_a_raw_string_forging_a_marker_line() {
-        if !clang_available() {
-            eprintln!("clang++ missing; test skipped");
+        if !test_toolchain::ready(&[Tool::Clang]) {
             return;
         }
 

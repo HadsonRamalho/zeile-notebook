@@ -1,0 +1,55 @@
+import { test as base, type Locator, type Page } from "@playwright/test";
+import type { Block } from "../../types/block-types";
+import { Api } from "./api";
+import { LiveNotebook } from "./live-notebook";
+import { ExternalNetwork } from "./network";
+import { signIn } from "./session";
+
+export { expect } from "@playwright/test";
+
+interface Fixtures {
+  appOrigin: string;
+  network: ExternalNetwork;
+  api: Api;
+  /** Opens the real notebook page, signed in, with the given blocks. */
+  openNotebook: (...blocks: Block[]) => Promise<LiveNotebook>;
+}
+
+export const test = base.extend<Fixtures>({
+  appOrigin: async ({ baseURL }, provide) => {
+    await provide(new URL(baseURL ?? "http://localhost:3100").origin);
+  },
+
+  network: [
+    async ({ context, appOrigin }, provide) => {
+      const network = new ExternalNetwork(appOrigin);
+      await network.install(context);
+      await provide(network);
+    },
+    { auto: true },
+  ],
+
+  // Depends on `network` because the most recent route wins in Playwright.
+  api: [
+    async ({ context, appOrigin, network: _ }, provide) => {
+      const api = new Api();
+      await api.install(context, appOrigin);
+      await provide(api);
+    },
+    { auto: true },
+  ],
+
+  openNotebook: async ({ page, context, api, appOrigin }, provide) => {
+    await provide(async (...blocks) => {
+      const notebook = new LiveNotebook(blocks);
+      await notebook.install(context, api);
+      await signIn(context, appOrigin);
+      await page.goto(notebook.path);
+      return notebook;
+    });
+  },
+});
+
+export function blockOf(page: Page, block: Block): Locator {
+  return page.locator(`[data-block-id="${block.id}"]`);
+}
