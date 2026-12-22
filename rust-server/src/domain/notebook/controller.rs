@@ -10,7 +10,7 @@ use validator::Validate;
 
 use crate::{
     controllers::{jwt::extract_claims_from_header, utils::get_conn},
-    extractors::{AuthUser, DbConn},
+    extractors::{AuthUser, DbConn, OptionalAuthUser},
     models::{error::ApiError, state::AppState},
 };
 
@@ -156,11 +156,25 @@ pub async fn api_get_single_notebook_with_blocks(
 
 #[utoipa::path(put, path = "/notebook/{id}/content", request_body = SyncNotebookRequest, responses((status = OK), (status = 401, body = ApiError)))]
 pub async fn api_save_notebook_content(
+    State(state): State<Arc<AppState>>,
     Path(notebook_id): Path<Uuid>,
+    OptionalAuthUser(user_id): OptionalAuthUser,
     DbConn(mut conn): DbConn,
     Json(payload): Json<SyncNotebookRequest>,
 ) -> Result<StatusCode, ApiError> {
     service::validate_content(&payload)?;
+
+    let notebook = repository::find_notebook_by_id(&mut conn, &notebook_id).await?;
+    if notebook.is_public != payload.is_public {
+        crate::controllers::permissions::require(
+            &state.pool,
+            user_id,
+            notebook_id,
+            "notebook.manage_privacy",
+            &crate::controllers::permissions::TargetCtx::default(),
+        )
+        .await?;
+    }
 
     let blocks_to_insert: Vec<NewBlock> = payload
         .blocks
