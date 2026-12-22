@@ -22,6 +22,8 @@ pub mod routes;
 pub mod schema;
 pub mod sec;
 pub mod shutdown;
+#[cfg(test)]
+mod test_toolchain;
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]

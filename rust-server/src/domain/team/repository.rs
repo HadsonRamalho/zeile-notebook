@@ -352,7 +352,7 @@ mod tests_with_database {
     use diesel_async::AsyncConnection;
 
     async fn connection() -> Option<AsyncPgConnection> {
-        let url = std::env::var("TEST_MIGRATION_DATABASE_URL").ok()?;
+        let url = crate::test_toolchain::database_url()?;
         crate::db_migrations::ensure_test_database_migrated(&url);
         AsyncPgConnection::establish(&url).await.ok()
     }
@@ -415,7 +415,6 @@ mod tests_with_database {
     #[tokio::test]
     async fn finding_does_not_consume_the_invitation() {
         let Some(mut conn) = connection().await else {
-            eprintln!("TEST_MIGRATION_DATABASE_URL missing; test skipped");
             return;
         };
 
@@ -468,7 +467,6 @@ mod tests_with_database {
     #[tokio::test]
     async fn the_created_role_reads_back_the_bools_it_requested() {
         let Some(mut conn) = connection().await else {
-            eprintln!("TEST_MIGRATION_DATABASE_URL missing; test skipped");
             return;
         };
 
