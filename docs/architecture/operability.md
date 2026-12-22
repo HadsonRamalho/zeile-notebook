@@ -50,6 +50,23 @@ No desktop, o shell segura o `ExitRequested` (é cancelável no Tauri) → chama
 shutdown → faz poll em `health/ready` até cair → SIGKILL só por timeout (~10s). A janela só
 fecha depois que o backend confirmou o checkpoint.
 
+## Publicação da API 🔴
+
+Em produção a API roda como binário gerenciado pelo Hephaestus (app `notebook`), sem Docker.
+
+1. `gh workflow run release-backend.yml --ref main` compila, sobe o binário contra um banco vazio até
+   `/health/ready` responder e publica a release `prod-<data>-<hora>-<sha>` com `SHA256SUMS`.
+2. No servidor, `hephaestus db backup notebook` e depois
+   `hephaestus deploy notebook --from-release <tag>`. O sha256 é conferido antes de instalar.
+3. Conferir `/health/ready` e `hephaestus releases notebook`.
+
+A fonte da release é configurada uma vez:
+`hephaestus deploy-options notebook --github-repo HadsonRamalho/zeile-notebook --asset-pattern 'notebook-{tag}-{arch}' --checksums-name SHA256SUMS`.
+
+**Voltar versão:** `hephaestus rollback notebook`. O binário recusa iniciar contra um schema mais novo
+que o dele: se a versão nova trouxe migration, aplique antes o `down.sql` dela e remova a linha
+correspondente de `__diesel_schema_migrations`.
+
 ## Idempotência do `backgroundSync` 🟡 — auditoria pendente
 
 `lib/background-sync.ts` enfileira **qualquer** requisição não-GET que falhe com `TypeError` e
