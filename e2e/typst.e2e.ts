@@ -4,7 +4,7 @@ import type { Download, Page } from "@playwright/test";
 import JSZip from "jszip";
 import type { Block } from "../types/block-types";
 import { moduleFor, serveTypst } from "./support/cdn";
-import { blockOf, expect, test } from "./support/test";
+import { blockOf, expect, test, writeBlock } from "./support/test";
 
 function typst(content: string, id = "typst"): Block {
   return { id, title: id, type: "typst", content };
@@ -12,12 +12,6 @@ function typst(content: string, id = "typst"): Block {
 
 function preview(page: Page, block: Block) {
   return blockOf(page, block).locator(".typst-preview");
-}
-
-async function write(page: Page, block: Block, content: string) {
-  await blockOf(page, block).locator(".cm-content").click();
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.insertText(content);
 }
 
 async function contentOf(download: Download) {
@@ -52,7 +46,7 @@ test("Typst mostra o documento e acompanha a edição", async ({
   const box = await preview(page, document).locator("svg").boundingBox();
   expect((box?.height ?? 0) / (box?.width ?? 1)).toBeCloseTo(842 / 596, 1);
 
-  await write(page, document, "Primeira #pagebreak() Segunda");
+  await writeBlock(page, document, "Primeira #pagebreak() Segunda");
   await expect(preview(page, document).locator(".typst-page")).toHaveText([
     "Primeira ",
     "Segunda",
@@ -61,7 +55,7 @@ test("Typst mostra o documento e acompanha a edição", async ({
     .poll(() => notebook.block("typst")?.content)
     .toBe("Primeira #pagebreak() Segunda");
 
-  await write(page, document, "Primeira");
+  await writeBlock(page, document, "Primeira");
   await expect(preview(page, document).locator(".typst-page")).toHaveText([
     "Primeira",
   ]);
@@ -77,7 +71,7 @@ test("Typst mostra o erro e volta ao corrigir", async ({
   await expect(blockOf(page, document)).toContainText(
     "Erro ao renderizar Typst",
   );
-  await write(page, document, "corrigido");
+  await writeBlock(page, document, "corrigido");
   await expect(preview(page, document)).toContainText("corrigido");
 });
 
