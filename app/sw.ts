@@ -10,7 +10,12 @@ import {
   Serwist,
   StaleWhileRevalidate,
 } from "serwist";
-import { postToSite, SITE_API, withSessionLock } from "@/lib/api/site-api";
+import {
+  postToSite,
+  SITE_API,
+  within,
+  withSessionLock,
+} from "@/lib/api/site-api";
 import {
   BACKGROUND_SYNC_TAG,
   getQueuedRequests,
@@ -31,8 +36,10 @@ async function signedInUser(): Promise<string | null> {
 
   let response = await me();
   if (response.status === 401) {
-    const renewed = await withSessionLock(() => postToSite("/user/refresh"));
-    if (renewed.ok) response = await me();
+    const renewed = await withSessionLock(() =>
+      within(postToSite("/user/refresh")),
+    );
+    if (renewed?.ok) response = await me();
   }
 
   return response.ok ? (await response.json()).id : null;

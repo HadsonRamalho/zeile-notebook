@@ -103,7 +103,10 @@ Tíquetes e códigos ficam na memória do processo. Reiniciar o servidor os desc
 - `/backend/*` é repassado à API pelo `vercel.json`, que acrescenta o segredo do IP a partir do ambiente;
 - se `/backend/auth/providers` não anuncia `cookieSession`, a página continua guardando os tokens;
 - os tokens antigos só são apagados depois que o servidor os troca por cookies e o navegador os aceita;
-- a renovação é uma por vez entre abas (`navigator.locks`). Só uma recusa do servidor encerra a sessão;
+- cada espera tem limite, e a página abre em até 12 s mesmo sem resposta de `/backend`. Se a troca dos
+  tokens fica sem resposta, a página pede outro token direto à API enquanto o antigo ainda é aceito;
+- a renovação é uma por vez entre abas (`navigator.locks`), e uma aba presa não segura as outras. Só uma
+  recusa do servidor encerra a sessão;
 - o `localStorage` guarda se há sessão e de quem ela é, nunca uma credencial;
 - a fila offline guarda a alteração sem cabeçalhos e só a reenvia para a mesma pessoa. Rotas de `/user`
   não entram nela, e o esquema de tokens não usa a fila.

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueuedRequest } from "@/lib/background-sync-queue";
 
 /** What the page can read, shared by its tabs. */
@@ -35,6 +35,10 @@ class Server {
   access = false;
   refresh = false;
   overrides = new Map<string, () => Reply>();
+  /** Paths under /backend the server handles but takes this long to answer. */
+  delays = new Map<string, number>();
+  /** Nothing under /backend is ever answered. */
+  stuck = false;
   requests: { path: string; url: string; init: RequestInit }[] = [];
 
   to(path: string) {
@@ -83,8 +87,11 @@ class Server {
     const viaSite = url.startsWith("/backend");
     const path = url.replace(/^\/backend|^.*\/api/, "");
     this.requests.push({ path, url, init });
+    if (viaSite && this.stuck) return new Promise<Response>(() => {});
     await new Promise((done) => setTimeout(done, 1));
     const { status = 200, body } = this.reply(path, init, viaSite);
+    const delay = viaSite ? this.delays.get(path) : undefined;
+    if (delay) await new Promise((done) => setTimeout(done, delay));
     return new Response(body === undefined ? null : JSON.stringify(body), {
       status,
     });
@@ -127,10 +134,17 @@ beforeEach(() => {
   vi.stubGlobal("navigator", {
     onLine: true,
     locks: {
-      request: (_name: string, change: () => Promise<unknown>) => {
-        const run = last.then(change);
+      request: (
+        _name: string,
+        { signal }: { signal: AbortSignal },
+        change: () => Promise<unknown>,
+      ) => {
+        const run = last.then(() => (signal.aborted ? undefined : change()));
         last = run.catch(() => {});
-        return run;
+        const givenUp = new Promise((_, fail) => {
+          signal.addEventListener("abort", () => fail(signal.reason));
+        });
+        return Promise.race([run, givenUp]);
       },
     },
   });
@@ -140,6 +154,15 @@ beforeEach(() => {
 function holdTokens() {
   readable.set("auth_token", "access-old");
   readable.set("refresh_token", "refresh-old");
+}
+
+function holdLockForever() {
+  const { signal } = new AbortController();
+  navigator.locks.request(
+    "zeile-session",
+    { signal },
+    () => new Promise(() => {}),
+  );
 }
 
 async function signInByCookie() {
@@ -332,6 +355,181 @@ describe("moving an existing session", () => {
 
     expect(tab.isSignedInByCookie()).toBe(true);
     expect(readable.size).toBe(0);
+  });
+});
+
+describe("a server that takes too long", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Runs `work` while the clock advances, and tells how long it took. */
+  async function timed<T>(
+    work: Promise<T>,
+  ): Promise<{ took: number; value: T }> {
+    const start = Date.now();
+    let result: { took: number; value: T } | undefined;
+    work.then((value) => {
+      result = { took: Date.now() - start, value };
+    });
+    while (!result && Date.now() - start < 120_000) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    if (!result) throw new Error("never finished");
+    return result;
+  }
+
+  async function openSlowTab() {
+    vi.useRealTimers();
+    const tab = await openTab();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    return tab;
+  }
+
+  it.each([
+    "",
+    "out",
+    "ending",
+  ])("opens a public page when /backend never answers (state %j)", async (state) => {
+    if (state) storage.set("zeile_session_state", state);
+    server.stuck = true;
+    const tab = await openSlowTab();
+
+    const { took, value } = await timed(tab.api.get("/notebook/public/one"));
+
+    expect(value.isOk()).toBe(true);
+    expect(took).toBeLessThan(5_000);
+  });
+
+  it("keeps an existing session when /backend never answers", async () => {
+    holdTokens();
+    server.stuck = true;
+    const tab = await openSlowTab();
+
+    const { value } = await timed(tab.api.get("/user/me"));
+
+    expect(value.isOk()).toBe(true);
+    expect(await tab.hasSession("cloud")).toBe(true);
+    expect(readable.get("refresh_token")).toBe("refresh-old");
+  });
+
+  it("takes a new token when the trade is not answered in time", async () => {
+    holdTokens();
+    server.delays.set("/user/refresh", 60_000);
+    const tab = await openSlowTab();
+
+    const { took, value } = await timed(tab.api.get("/user/me"));
+
+    expect(value.isOk()).toBe(true);
+    expect(took).toBeLessThan(13_000);
+    expect(readable.get("refresh_token")).toBe("refresh-old-way");
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readable.get("refresh_token")).toBe("refresh-old-way");
+  });
+
+  it("uses the late answer when no other token could be taken", async () => {
+    holdTokens();
+    server.delays.set("/user/refresh", 20_000);
+    const tab = await openSlowTab();
+    const { fetch } = server;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.startsWith("http")) throw new TypeError("unreachable");
+      return fetch(url, init);
+    });
+
+    await timed(tab.sessionReady());
+    expect(readable.get("refresh_token")).toBe("refresh-old");
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(tab.isSignedInByCookie()).toBe(true);
+    expect(tab.usesCookieSession()).toBe(true);
+    expect(readable.size).toBe(0);
+  });
+
+  it("does not use a replaced token after the server stops accepting it", async () => {
+    holdTokens();
+    server.keepsCookies = false;
+    server.delays.set("/user/refresh", 7_000);
+    const tab = await openSlowTab();
+    const ready = tab.sessionReady();
+    await vi.advanceTimersByTimeAsync(100);
+    // The computer sleeps in the middle of it.
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await ready;
+
+    const direct = server.requests.filter(({ url }) => url.startsWith("http"));
+    expect(direct).toHaveLength(0);
+  });
+
+  it("is not held by a tab that never lets the others in", async () => {
+    holdTokens();
+    holdLockForever();
+    const tab = await openSlowTab();
+
+    const { took, value } = await timed(tab.api.get("/user/me"));
+
+    expect(value.isOk()).toBe(true);
+    expect(took).toBeLessThan(13_000);
+    expect(readable.get("refresh_token")).toBe("refresh-old");
+  });
+
+  it("renews and leaves even when another tab holds the lock", async () => {
+    await signInByCookie();
+    holdLockForever();
+    server.access = false;
+    const tab = await openSlowTab();
+
+    expect((await timed(tab.api.get("/user/me"))).value.isOk()).toBe(true);
+    await timed(tab.endSessionOnServer("cloud"));
+    expect(server.refresh).toBe(false);
+  });
+
+  it("asks again when the answer to a renewal gets lost", async () => {
+    await signInByCookie();
+    const tab = await openSlowTab();
+    await timed(tab.sessionReady());
+    server.access = false;
+    server.delays.set("/user/refresh", 9_000);
+    setTimeout(() => server.delays.clear(), 5_000);
+
+    expect((await timed(tab.api.get("/user/me"))).value.isOk()).toBe(true);
+    expect(tab.isSignedInByCookie()).toBe(true);
+  });
+});
+
+describe("an address that does not forward to the server", () => {
+  it.each([
+    ["404", 404],
+    ["400", 400],
+    ["500", 500],
+    ["502", 502],
+    ["a page", 200],
+  ])("keeps the previous scheme on %s", async (_, status) => {
+    holdTokens();
+    server.overrides.set("/auth/providers", () => ({ status, body: "x" }));
+    const tab = await openTab();
+
+    expect((await tab.api.get("/user/me")).isOk()).toBe(true);
+    expect(tab.usesCookieSession()).toBe(false);
+    expect(readable.get("refresh_token")).toBe("refresh-old");
+  });
+
+  it("lets a person who was signed in by cookies sign in again", async () => {
+    await signInByCookie();
+    const { fetch } = server;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      url.startsWith("/backend")
+        ? new Response(null, { status: 502 })
+        : fetch(url, init),
+    );
+
+    const tab = await openTab();
+    await tab.sessionReady();
+
+    expect(tab.usesCookieSession()).toBe(false);
+    expect(tab.isSignedInByCookie()).toBe(true);
   });
 });
 

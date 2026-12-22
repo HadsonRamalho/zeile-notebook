@@ -96,6 +96,8 @@ async function startWorker(queue: unknown[], fetch: typeof globalThis.fetch) {
     queue,
     fetch,
     clients: { claim: async () => {} },
+    setTimeout,
+    clearTimeout,
     addEventListener: (type: string, listener: Listener) =>
       listeners.set(type, [...(listeners.get(type) ?? []), listener]),
     caches: {
