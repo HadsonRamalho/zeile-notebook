@@ -5,6 +5,7 @@ pub mod jwt;
 pub mod metrics;
 pub mod permissions;
 pub mod session;
+pub mod shell_identity;
 pub mod shutdown;
 pub mod sync;
 pub mod utils;
