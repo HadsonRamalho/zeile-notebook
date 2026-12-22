@@ -2149,15 +2149,6 @@ export interface components {
     NewTeamRoleRequest: components["schemas"]["RolePermissions"] & {
       name: string;
     };
-    NewUser: {
-      avatarUrl?: string | null;
-      email: string;
-      githubId?: string | null;
-      googleId?: string | null;
-      name: string;
-      passwordHash?: string | null;
-      primaryProvider: components["schemas"]["AuthProvider"];
-    };
     NotebookDto: {
       /** Format: date-time */
       createdAt: string;
@@ -2390,6 +2381,13 @@ export interface components {
     };
     RefreshPayload: {
       refreshToken: string;
+    };
+    /** @description What the signup form decides; the rest of the account is up to the server. */
+    RegisterUser: {
+      email: string;
+      name: string;
+      /** @description The plain password: clients already use this name, and the hash is made here. */
+      passwordHash: string;
     };
     ReplyRequest: {
       body: string;
@@ -6263,7 +6261,11 @@ export interface operations {
       path?: never;
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RegisterUser"];
+      };
+    };
     responses: {
       201: {
         headers: {
