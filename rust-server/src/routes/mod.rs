@@ -51,6 +51,8 @@ pub mod run_rust;
 #[cfg(test)]
 mod run_rust_test;
 #[cfg(test)]
+mod session_test;
+#[cfg(test)]
 mod shutdown_test;
 pub mod team;
 pub mod template;
@@ -168,6 +170,10 @@ pub async fn build_router(app_state: Arc<AppState>) -> Router {
         ))
         .layer(axum::middleware::from_fn(
             crate::middleware::rate_limit::enforce_global,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(crate::middleware::cors::allowed_origins()),
+            crate::controllers::session_cookies::guard_origin,
         ))
         .layer(crate::middleware::cors::cors_layer())
         .layer(axum::middleware::from_fn(

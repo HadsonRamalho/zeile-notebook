@@ -1,7 +1,9 @@
 use crate::models::error::ApiError;
 use crate::schema::users::dsl::*;
 use chrono::{DateTime, Duration, Utc};
-use diesel::{ExpressionMethods, QueryDsl, SelectableHelper, prelude::Insertable};
+use diesel::{
+    ExpressionMethods, OptionalExtension, QueryDsl, SelectableHelper, prelude::Insertable,
+};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use rand::RngCore;
 use uuid::Uuid;
@@ -270,7 +272,32 @@ pub async fn find_by_token(
         .select(RefreshToken::as_select())
         .first(conn)
         .await
-        .map_err(|_| ApiError::InvalidAuthorizationToken)
+        .map_err(|e| match e {
+            diesel::result::Error::NotFound => ApiError::InvalidAuthorizationToken,
+            other => ApiError::from(other),
+        })
+}
+
+/// Whether the token that took this one's place is still in use.
+pub async fn replacement_usable(
+    conn: &mut AsyncPgConnection,
+    rotated: &RefreshToken,
+) -> Result<bool, ApiError> {
+    use crate::schema::refresh_tokens::dsl as rt;
+
+    let Some(replacement) = rotated.replaced_by else {
+        return Ok(false);
+    };
+
+    let found = rt::refresh_tokens
+        .filter(rt::id.eq(replacement))
+        .select(RefreshToken::as_select())
+        .first(conn)
+        .await
+        .optional()
+        .map_err(ApiError::from)?;
+
+    Ok(found.is_some_and(|token| token.usable(Utc::now())))
 }
 
 pub async fn revoke(conn: &mut AsyncPgConnection, token_id: Uuid) -> Result<(), ApiError> {

@@ -159,7 +159,7 @@ async fn start_execution(
         .await
         .ok_or_else(|| NotStarted::Refused(server_busy()))?;
 
-    let ip = client_ip(addr);
+    let ip = client_ip(addr, headers);
 
     let user_agent = headers
         .get("user-agent")

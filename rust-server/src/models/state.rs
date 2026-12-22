@@ -1,3 +1,4 @@
+use crate::controllers::one_time::OneTimeStore;
 use crate::controllers::sync::{PresenceRegistry, SyncRegistry};
 use crate::domain::challenge::recovery::InProgress;
 use crate::executor::slots::ExecutionSlots;
@@ -25,6 +26,9 @@ pub struct AppState {
     pub judging: InProgress,
     pub shutdown: crate::shutdown::Shutdown,
     pub sessions: Arc<crate::controllers::session::SessionCache>,
+    pub ws_tickets: OneTimeStore<crate::controllers::websocket::WsTicket>,
+    pub oauth_logins: OneTimeStore<crate::domain::user::oauth::PendingLogin>,
+    pub oauth_links: OneTimeStore<crate::domain::user::oauth::PendingLink>,
 }
 
 impl FromRef<AppState> for Pool<AsyncPgConnection> {
