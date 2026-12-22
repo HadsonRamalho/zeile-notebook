@@ -173,6 +173,10 @@ pub fn run_envelope_args(binary_path: &str, limits: RunLimits) -> Vec<String> {
             &format!("memory-reservation={}", WASM_MEMORY_RESERVATION),
             "-O",
             &format!("memory-guard-size={}", WASM_MEMORY_GUARD),
+            // Otherwise wasmtime starts one compiler thread per host CPU, which
+            // does not fit in the memory limit on machines with many of them.
+            "-C",
+            "parallel-compilation=n",
             "/app/main.wasm",
         ] {
             args.push(arg.into());
@@ -673,6 +677,28 @@ mod tests {
             64 * 1024 * 1024,
             "the reservation must fit inside the run envelope's prlimit --as"
         );
+    }
+
+    #[test]
+    fn wasmtime_threads_do_not_grow_with_the_host_cpus() {
+        let args = run_envelope_args("/app/prog.wasm", RunLimits::default());
+
+        let run = args.iter().position(|a| a == "run").expect("run");
+        let module = args
+            .iter()
+            .rposition(|a| a == "/app/main.wasm")
+            .expect("module");
+        let option = args
+            .iter()
+            .position(|a| a == "parallel-compilation=n")
+            .expect("parallel compilation must be off");
+
+        assert_eq!(args[option - 1], "-C");
+        assert!(
+            run < option && option < module,
+            "after the module it would be an argument of the program: {args:?}"
+        );
+        assert_eq!(module, args.len() - 1, "{args:?}");
     }
 
     #[test]
