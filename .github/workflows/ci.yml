@@ -29,6 +29,7 @@ jobs:
               - 'rust-server/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
             frontend:
               - '!rust-server/**'
 
@@ -78,6 +79,7 @@ jobs:
 
     env:
       TEST_MIGRATION_DATABASE_URL: postgres://zeile:zeilepass@localhost:5432/zeile_migration_test
+      ZEILE_REQUIRE_TOOLCHAINS: '1'
 
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +91,13 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: .
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/zeile-toolchains
+          key: toolchains-${{ hashFiles('rust-server/scripts/install_ci_toolchains.sh') }}
+
+      - run: bash rust-server/scripts/install_ci_toolchains.sh
 
       - run: cargo fmt --all --check --manifest-path rust-server/Cargo.toml
 
