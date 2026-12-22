@@ -692,7 +692,7 @@
       "reference_saved_langs": "Referências salvas",
       "remove_reference_aria": "Remover referência",
       "property_spec": "Especificação de casos (JSON)",
-      "property_intro": "Gera entradas aleatórias determinísticas (por seed). Cada linha vira uma linha de inteiros na faixa definida.",
+      "property_intro": "Gera entradas aleatórias determinísticas (por seed). Cada linha vira uma linha de inteiros na faixa definida. Limites: 100.000 números por linha e 16 MiB somando todos os casos.",
       "invalid_json": "JSON inválido na especificação de casos.",
       "save_reference": "Salvar solução de referência",
       "reference_saved": "Solução de referência salva.",

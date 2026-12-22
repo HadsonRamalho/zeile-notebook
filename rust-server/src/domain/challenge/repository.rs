@@ -1,6 +1,7 @@
 use chrono::Utc;
 use diesel::prelude::*;
-use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use diesel_async::scoped_futures::ScopedFutureExt;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -131,6 +132,52 @@ pub async fn create_test_case(
         .get_result::<TestCase>(conn)
         .await
         .map_err(ApiError::from)
+}
+
+/// Number of stored cases and their size in bytes, measured by the database so
+/// an oversized challenge is never loaded.
+pub async fn stored_cases_size(
+    conn: &mut AsyncPgConnection,
+    challenge_id: Uuid,
+) -> Result<(i64, i64), diesel::result::Error> {
+    use diesel::dsl::sql;
+    use diesel::sql_types::BigInt;
+
+    challenge_test_cases::table
+        .filter(challenge_test_cases::challenge_id.eq(challenge_id))
+        .select((
+            sql::<BigInt>("count(*)"),
+            sql::<BigInt>(
+                "coalesce(sum(octet_length(input)::bigint + coalesce(octet_length(expected), 0)), 0)::bigint",
+            ),
+        ))
+        .get_result::<(i64, i64)>(conn)
+        .await
+}
+
+/// Creates the case unless it takes the challenge past its limits. The lock on
+/// the challenge row keeps concurrent requests from exceeding them together.
+pub async fn create_test_case_within_limits(
+    conn: &mut AsyncPgConnection,
+    new_case: &NewTestCase,
+) -> Result<TestCase, ApiError> {
+    conn.transaction::<_, ApiError, _>(|conn| {
+        async move {
+            challenges::table
+                .find(new_case.challenge_id)
+                .select(challenges::id)
+                .for_update()
+                .get_result::<Uuid>(conn)
+                .await?;
+
+            let created = create_test_case(conn, new_case).await?;
+            let (count, bytes) = stored_cases_size(conn, new_case.challenge_id).await?;
+            super::service::check_stored_cases(count, bytes).map_err(ApiError::Request)?;
+            Ok(created)
+        }
+        .scope_boxed()
+    })
+    .await
 }
 
 pub async fn list_test_cases(

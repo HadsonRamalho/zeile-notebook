@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::Duration;
 
+use futures::FutureExt;
 use serde_json::Value;
 use tracing::{error, warn};
 use uuid::Uuid;
@@ -11,9 +14,16 @@ use crate::models::state::AppState;
 
 use super::entity::{JudgeMode, NewSubmissionResult, SubmissionStatus, Verdict};
 use super::repository;
-use super::service::pick_reference;
+use super::service::{
+    check_property_spec, check_stored_cases, pick_reference, spec_cases, spec_lines,
+};
 
 const STDERR_SNIPPET_LIMIT: usize = 500;
+
+const REF_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+const FINALIZE_ATTEMPTS: u32 = 3;
+const FINALIZE_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 pub fn normalize(s: &str) -> String {
     s.replace("\r\n", "\n")
@@ -29,7 +39,12 @@ fn truncate(s: &str, limit: usize) -> Option<String> {
     if s.is_empty() {
         return None;
     }
-    let trimmed: String = s.chars().take(limit).collect();
+    // PostgreSQL text cannot hold NUL, and it would make the result unsavable.
+    let trimmed: String = s
+        .chars()
+        .take(limit)
+        .map(|c| if c == '\0' { '\u{FFFD}' } else { c })
+        .collect();
     Some(trimmed)
 }
 
@@ -49,39 +64,26 @@ fn lcg_next(state: &mut u64) -> u64 {
     *state
 }
 
+/// Callers check the spec with `check_property_spec` first. Changing the numbers
+/// this produces changes the verdicts of existing challenges.
 fn generate_property_inputs(spec: &Value) -> Vec<String> {
-    let num = spec
-        .get("num_cases")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(10)
-        .min(200);
     let base_seed = spec.get("seed").and_then(|v| v.as_u64()).unwrap_or(1);
-    let empty: Vec<Value> = Vec::new();
-    let lines = spec
-        .get("lines")
-        .and_then(|v| v.as_array())
-        .unwrap_or(&empty);
 
     let mut inputs = Vec::new();
-    for c in 0..num {
+    for c in 0..spec_cases(spec) {
         let mut state = base_seed.wrapping_add(c.wrapping_mul(2654435761));
         let mut buf = String::new();
-        for line in lines {
-            let count = line.get("count").and_then(|v| v.as_u64()).unwrap_or(1);
-            let min = line.get("min").and_then(|v| v.as_i64()).unwrap_or(0);
-            let max = line.get("max").and_then(|v| v.as_i64()).unwrap_or(100);
-            let span = if max >= min {
-                (max - min + 1) as u64
-            } else {
-                1
-            };
-            let mut nums = Vec::new();
-            for _ in 0..count {
-                let r = lcg_next(&mut state);
-                let val = min + (r % span) as i64;
-                nums.push(val.to_string());
+        for line in spec_lines(spec) {
+            // The full `i64` range has 2^64 values, one more than `u64` holds.
+            let min = i128::from(line.min);
+            let span = (i128::from(line.max) - min + 1).max(1);
+            for i in 0..line.count {
+                if i > 0 {
+                    buf.push(' ');
+                }
+                let r = i128::from(lcg_next(&mut state));
+                buf.push_str(&(min + r % span).to_string());
             }
-            buf.push_str(&nums.join(" "));
             buf.push('\n');
         }
         inputs.push(buf);
@@ -97,17 +99,89 @@ struct JudgeCase {
     is_hidden: bool,
 }
 
-pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
-    let _permit = match state.judge_semaphore.clone().acquire_owned().await {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+struct Judgement {
+    status: SubmissionStatus,
+    score: i32,
+    max_score: i32,
+    runtime_ms: i32,
+    error_message: Option<String>,
+}
 
+impl Judgement {
+    fn failed(status: SubmissionStatus, message: impl Into<String>) -> Self {
+        Judgement {
+            status,
+            score: 0,
+            max_score: 0,
+            runtime_ms: 0,
+            error_message: Some(message.into()),
+        }
+    }
+
+    fn error(message: impl Into<String>) -> Self {
+        Self::failed(SubmissionStatus::Error, message)
+    }
+}
+
+pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
+    let permit = state.judge_semaphore.clone().acquire_owned().await;
+    if permit.is_err() {
+        settle(&state, submission_id, async {
+            Judgement::error("Avaliação indisponível no momento")
+        })
+        .await;
+        return;
+    }
+
+    settle(&state, submission_id, evaluate(&state, submission_id)).await;
+}
+
+/// Stores whatever the evaluation produced. A panic inside it becomes an error
+/// result, so the submission never stays pending.
+async fn settle(
+    state: &AppState,
+    submission_id: Uuid,
+    evaluation: impl Future<Output = Judgement>,
+) {
+    let judgement = AssertUnwindSafe(evaluation)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            error!("judge: evaluation of {} panicked", submission_id);
+            Judgement::error("Falha interna ao avaliar a submissão")
+        });
+
+    for attempt in 1..=FINALIZE_ATTEMPTS {
+        let stored = match state.pool.get().await {
+            Ok(mut conn) => repository::finalize_submission(
+                &mut conn,
+                submission_id,
+                judgement.status,
+                judgement.score,
+                judgement.max_score,
+                judgement.runtime_ms,
+                judgement.error_message.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match stored {
+            Ok(()) => return,
+            Err(e) => error!("judge: failed to store the result (attempt {attempt}): {e}"),
+        }
+        if attempt < FINALIZE_ATTEMPTS {
+            tokio::time::sleep(FINALIZE_RETRY_DELAY * attempt).await;
+        }
+    }
+}
+
+async fn evaluate(state: &AppState, submission_id: Uuid) -> Judgement {
     let mut conn = match state.pool.get().await {
         Ok(c) => c,
         Err(e) => {
             error!("judge: failed to obtain connection: {}", e);
-            return;
+            return Judgement::error("Falha ao carregar a submissão");
         }
     };
 
@@ -115,7 +189,7 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
         Ok(s) => s,
         Err(e) => {
             error!("judge: submission not found: {}", e);
-            return;
+            return Judgement::error("Falha ao carregar a submissão");
         }
     };
 
@@ -123,18 +197,7 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
         Ok(c) => c,
         Err(e) => {
             error!("judge: challenge not found: {}", e);
-            repository::finalize_submission(
-                &mut conn,
-                submission_id,
-                SubmissionStatus::Error,
-                0,
-                0,
-                0,
-                Some("Desafio indisponível"),
-            )
-            .await
-            .ok();
-            return;
+            return Judgement::error("Desafio indisponível");
         }
     };
 
@@ -146,22 +209,22 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
     let needs_reference =
         ch.judge_mode == JudgeMode::Reference || ch.judge_mode == JudgeMode::Property;
 
+    let within_limits = match repository::stored_cases_size(&mut conn, ch.id).await {
+        Ok((count, bytes)) => check_stored_cases(count, bytes),
+        Err(e) => {
+            error!("judge: failed to measure cases: {}", e);
+            return Judgement::error("Falha ao carregar casos de teste");
+        }
+    };
+    if let Err(message) = within_limits {
+        return Judgement::error(message);
+    }
+
     let stored = match repository::list_test_cases(&mut conn, ch.id).await {
         Ok(t) => t,
         Err(e) => {
             error!("judge: failed to load cases: {}", e);
-            repository::finalize_submission(
-                &mut conn,
-                submission_id,
-                SubmissionStatus::Error,
-                0,
-                0,
-                0,
-                Some("Falha ao carregar casos de teste"),
-            )
-            .await
-            .ok();
-            return;
+            return Judgement::error("Falha ao carregar casos de teste");
         }
     };
 
@@ -179,6 +242,9 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
     if ch.judge_mode == JudgeMode::Property
         && let Some(spec) = &ch.property_spec
     {
+        if let Err(message) = check_property_spec(spec) {
+            return Judgement::error(message);
+        }
         for input in generate_property_inputs(spec) {
             cases.push(JudgeCase {
                 test_case_id: None,
@@ -191,23 +257,13 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
     }
 
     if cases.is_empty() {
-        repository::finalize_submission(
-            &mut conn,
-            submission_id,
-            SubmissionStatus::Error,
-            0,
-            0,
-            0,
-            Some("Desafio sem casos de teste"),
-        )
-        .await
-        .ok();
-        return;
+        return Judgement::error("Desafio sem casos de teste");
     }
 
     let ref_session = format!("judge_ref_{}", ch.id);
     let user_session = format!("judge_sub_{}", submission.id);
     let mut ref_cache: HashMap<String, String> = HashMap::new();
+    let mut ref_cache_bytes = 0;
 
     let user_bin = match compile_code(
         &submission.language.to_string(),
@@ -218,52 +274,22 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
     {
         Ok(path) => path,
         Err(msg) => {
-            repository::finalize_submission(
-                &mut conn,
-                submission_id,
+            return Judgement::failed(
                 SubmissionStatus::CompileError,
-                0,
-                0,
-                0,
-                truncate(&msg, STDERR_SNIPPET_LIMIT).as_deref(),
-            )
-            .await
-            .ok();
-            return;
+                truncate(&msg, STDERR_SNIPPET_LIMIT).unwrap_or_default(),
+            );
         }
     };
 
     let ref_bin = if needs_reference {
         let Some((ref_lang, ref_sol)) = pick_reference(&ch) else {
-            repository::finalize_submission(
-                &mut conn,
-                submission_id,
-                SubmissionStatus::Error,
-                0,
-                0,
-                0,
-                Some("Desafio sem solução de referência configurada"),
-            )
-            .await
-            .ok();
-            return;
+            return Judgement::error("Desafio sem solução de referência configurada");
         };
         match compile_code(&ref_lang, &ref_sol, &ref_session).await {
             Ok(path) => Some(path),
             Err(_) => {
                 error!("judge: reference solution does not compile");
-                repository::finalize_submission(
-                    &mut conn,
-                    submission_id,
-                    SubmissionStatus::Error,
-                    0,
-                    0,
-                    0,
-                    Some("Solução de referência não compila"),
-                )
-                .await
-                .ok();
-                return;
+                return Judgement::error("Solução de referência não compila");
             }
         }
     } else {
@@ -291,21 +317,14 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
                         idx + 1,
                         detail
                     );
-                    repository::finalize_submission(
-                        &mut conn,
-                        submission_id,
-                        SubmissionStatus::Error,
-                        0,
-                        0,
-                        0,
-                        Some(&msg),
-                    )
-                    .await
-                    .ok();
-                    return;
+                    return Judgement::error(msg);
                 }
                 let norm = normalize(&r.stdout);
-                ref_cache.insert(case.input.clone(), norm.clone());
+                let entry_bytes = case.input.len() + norm.len();
+                if ref_cache_bytes + entry_bytes <= REF_CACHE_BYTES {
+                    ref_cache_bytes += entry_bytes;
+                    ref_cache.insert(case.input.clone(), norm.clone());
+                }
                 Some(norm)
             }
         } else {
@@ -328,9 +347,9 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
         };
 
         if verdict != Verdict::Skip {
-            max_score += case.weight;
+            max_score = max_score.saturating_add(case.weight);
             if verdict == Verdict::Ac {
-                score += case.weight;
+                score = score.saturating_add(case.weight);
             }
         }
 
@@ -350,15 +369,15 @@ pub async fn judge_submission(state: Arc<AppState>, submission_id: Uuid) {
         error!("judge: failed to write results: {}", e);
     }
 
-    repository::finalize_submission(
-        &mut conn,
-        submission_id,
-        SubmissionStatus::Done,
+    Judgement {
+        status: SubmissionStatus::Done,
         score,
         max_score,
-        total_runtime as i32,
-        None,
-    )
-    .await
-    .ok();
+        runtime_ms: total_runtime as i32,
+        error_message: None,
+    }
 }
+
+#[cfg(test)]
+#[path = "judge_tests.rs"]
+mod tests;
