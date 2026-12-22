@@ -93,15 +93,18 @@ O que `e2e/support/` oferece:
 | `session.ts` | Único lugar que sabe como o navegador guarda a sessão. |
 | `network.ts` | Regra de rede (abaixo). |
 | `cdn.ts` | Cópias locais do que o app busca em CDN. |
+| `csp.ts` | O que a política de conteúdo teria barrado (abaixo). |
 
 **Nenhum teste acessa a rede externa.** Toda URL fora do app é abortada e registrada em
 `network.blocked`. Quando o bloco precisa de um arquivo de CDN, o teste o fornece de `node_modules`
 com `network.serveFile(...)` ou `network.serve(...)`. Limites atuais:
 
-- o TSX usa o compilador do TypeScript no lugar do Babel, e o React instalado (19) no lugar do 18;
 - o Python usa o pacote `pyodide`, na mesma versão do app, que não traz numpy, pandas nem matplotlib;
-- o Typst usa os pacotes `@myriaddreamin/typst*`, na mesma versão do app, com uma fonte do KaTeX no lugar
-  das fontes padrão, que não estão no npm.
+- o Typst usa uma fonte do KaTeX no lugar das fontes padrão, que não estão no npm.
+
+**Todo teste confere a política de conteúdo.** Ele falha ao terminar se a página, um iframe ou um Worker
+fez algo que a política barraria ([security.md](security.md)). Um teste que acessa de propósito um
+endereço de fora avisa antes, com `policy.expect(url)`.
 
 Service workers ficam desligados, porque as requisições deles não passariam por essa regra.
 
@@ -116,8 +119,6 @@ Service workers ficam desligados, porque as requisições deles não passariam p
 - Versão de compilador muda no `rust-server/Dockerfile` ⇒ atualize versão e checksum em
   `install_ci_toolchains.sh`.
 - URL de CDN muda em um bloco ⇒ atualize `e2e/support/cdn.ts`.
-- Versão do Pyodide muda em `lib/sandbox/python-protocol.ts` ⇒ mude junto o pacote `pyodide` no
-  `package.json` e a URL em `e2e/support/cdn.ts`.
-- Versão do Typst muda em `lib/sandbox/typst-worker.ts` ⇒ mude junto os pacotes `@myriaddreamin/typst*`
-  no `package.json` e as URLs em `e2e/support/cdn.ts`.
+- Versão do Pyodide ou do compilador do Typst muda ⇒ mude junto o pacote no `package.json`, os hashes no
+  código e a URL em `e2e/support/cdn.ts`. `isolation-guard.test.ts` acusa o que ficar para trás.
 - Formato da sessão muda ⇒ atualize `e2e/support/session.ts`.

@@ -1,12 +1,102 @@
-import { catchErrorSync, err, ok, type Result } from "@catcherjs/core";
+import {
+  catchError,
+  catchErrorSync,
+  err,
+  ok,
+  type Result,
+} from "@catcherjs/core";
 import { ApiClientError } from "@/lib/api/base";
 import type { Block } from "@/types/block-types";
+import { appFileUrl } from "./app-file";
 
 interface BabelGlobal {
   transform: (
     code: string,
     options: { filename: string; presets: string[]; plugins: unknown[][] },
   ) => { code: string };
+}
+
+interface AmdWindow extends Window {
+  Babel?: BabelGlobal;
+  define?: unknown;
+  require?: unknown;
+}
+
+interface TsxRuntime {
+  babel: BabelGlobal;
+  /** Source of the scripts that define `React` and `ReactDOM`. */
+  react: string[];
+}
+
+let runtime: TsxRuntime | null = null;
+let loading: Promise<Result<void, unknown>> | null = null;
+
+function loadBabel(): Promise<BabelGlobal> {
+  const global = window as AmdWindow;
+  // Babel registers itself with a module loader instead of the page if it finds one.
+  const { define, require } = global;
+  global.define = undefined;
+  global.require = undefined;
+
+  return new Promise<BabelGlobal>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = appFileUrl(
+      new URL("@babel/standalone/babel.min.js", import.meta.url),
+    );
+    script.onload = () =>
+      global.Babel ? resolve(global.Babel) : reject(new Error("Babel"));
+    script.onerror = () => reject(new Error("Babel"));
+    document.body.append(script);
+  }).finally(() => {
+    global.define = define;
+    global.require = require;
+  });
+}
+
+/**
+ * The page downloads React because the frame has an opaque origin: neither the
+ * service worker nor the browser's cache would answer it. The package does not
+ * export these files, hence the path.
+ */
+function loadReact(): Promise<string[]> {
+  const files = [
+    new URL(
+      "../../node_modules/react-18/umd/react.production.min.js",
+      import.meta.url,
+    ),
+    new URL(
+      "../../node_modules/react-dom-18/umd/react-dom.production.min.js",
+      import.meta.url,
+    ),
+  ];
+  return Promise.all(
+    files.map(async (file) => {
+      const response = await fetch(appFileUrl(file));
+      if (!response.ok) throw new Error(`React: ${response.status}`);
+      return response.text();
+    }),
+  );
+}
+
+/** Downloads what `runTsxInSandbox` needs, once per page. A failure can be retried. */
+export function loadTsxRuntime(): Promise<Result<void, unknown>> {
+  loading ??= catchError(
+    Promise.all([loadBabel(), loadReact()]).then(([babel, react]) => {
+      runtime = { babel, react };
+    }),
+  ).then((result) => {
+    if (result.isErr()) loading = null;
+    return result;
+  });
+  return loading;
+}
+
+function inlineScript(source: string): string {
+  return `<script>${source.replace(/<\/(?=script)/gi, "<\\/")}</script>`;
+}
+
+function inlineJson(value: unknown): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
 
 export function runTsxInSandbox(
@@ -18,9 +108,7 @@ export function runTsxInSandbox(
     return ok(null);
   }
 
-  const babel = (window as unknown as { Babel?: BabelGlobal }).Babel;
-
-  if (!babel) {
+  if (!runtime) {
     return err(
       new ApiClientError(
         "O Babel ainda está sendo carregado, aguarde alguns instantes.",
@@ -29,6 +117,7 @@ export function runTsxInSandbox(
     );
   }
 
+  const { babel, react } = runtime;
   const transpileResult = catchErrorSync(() => {
     const modulesData = pageBlocks
       .filter(
@@ -66,23 +155,16 @@ export function runTsxInSandbox(
       <html>
         <head>
           <meta charset="UTF-8">
-          <script type="importmap">
-            { "imports": {
-              "react": "https://esm.sh/react@18",
-              "react-dom/client": "https://esm.sh/react-dom@18/client"
-            }}
-          </script>
+          ${react.map(inlineScript).join("\n")}
         </head>
         <body style="margin:0; background: #1a1a1a; color: white; font-family: sans-serif;">
           <div id="root"></div>
           <script type="module">
-            import React from "react";
-            import ReactDOM from "react-dom/client";
-            window.React = React;
+            const { React, ReactDOM } = window;
             Object.defineProperty(window, 'parent', { get: () => undefined });
 
-            const virtualFS = ${JSON.stringify(modulesData)};
-            const mainCode = ${JSON.stringify(mainCodeTranspiled)};
+            const virtualFS = ${inlineJson(modulesData)};
+            const mainCode = ${inlineJson(mainCodeTranspiled)};
             const cache = {};
 
             function require(path) {

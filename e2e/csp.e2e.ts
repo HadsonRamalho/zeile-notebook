@@ -57,6 +57,11 @@ test("toda resposta leva a política, só em modo de relatório", async ({
     expect(headers["x-frame-options"]).toBe("SAMEORIGIN");
     expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
   }
+
+  // The service worker repeats requests to any host.
+  const serviceWorker = (await request.get("/sw.js")).headers();
+  expect(serviceWorker["x-content-type-options"]).toBe("nosniff");
+  expect(serviceWorker[POLICY]).toBeUndefined();
 });
 
 test("a política acusa um endereço desconhecido na página, no Worker e no iframe", async ({

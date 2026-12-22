@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ToPython } from "./python-protocol";
+import { PYODIDE_INTEGRITY, type ToPython } from "./python-protocol";
 import {
   PYTHON_TIME_LIMIT_MS,
   type PythonOutcome,
@@ -302,5 +302,27 @@ describe("PythonSandbox", () => {
       sent.find((m) => m.type === "asset" && m.request === 1),
     ).toMatchObject({ body: expect.any(ArrayBuffer) });
     expect(sent).toContainEqual({ type: "asset", request: 2, body: null });
+  });
+
+  it("confere os arquivos de base mesmo sem pedido do ambiente", async () => {
+    const fetched = vi.fn(
+      async (_: string, __: RequestInit) => new Response("conteúdo"),
+    );
+    vi.stubGlobal("fetch", fetched);
+    const { sandbox, environment } = setup();
+    sandbox.run("a");
+    const { sent } = environment(0);
+
+    environment(0).say({
+      type: "asset",
+      request: 1,
+      name: "pyodide.asm.js",
+      integrity: "sha256-YQ==",
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+
+    expect(fetched.mock.calls[0]?.[1].integrity).toBe(
+      PYODIDE_INTEGRITY.get("pyodide.asm.js"),
+    );
   });
 });
