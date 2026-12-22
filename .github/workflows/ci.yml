@@ -60,7 +60,8 @@ jobs:
   rust-test:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    # The last Ubuntu that packages clang 14, the compiler of the server image.
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
