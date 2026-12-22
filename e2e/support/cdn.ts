@@ -56,7 +56,8 @@ const sharedReact: Plugin = {
   },
 };
 
-async function moduleFor(contents: string, plugins: Plugin[] = []) {
+/** Bundles code of the repository, or of a package, for the browser. */
+export async function moduleFor(contents: string, plugins: Plugin[] = []) {
   const { outputFiles } = await build({
     stdin: { contents, resolveDir: process.cwd() },
     bundle: true,
@@ -75,7 +76,7 @@ async function moduleFor(contents: string, plugins: Plugin[] = []) {
 
 export function serveTsxDependencies(network: ExternalNetwork) {
   network.serve(
-    "https://unpkg.com/@babel/standalone/babel.min.js",
+    "https://unpkg.com/@babel/standalone@7.29.21/babel.min.js",
     babelStandIn,
   );
   network.serve("https://esm.sh/react@18", () =>
@@ -93,7 +94,7 @@ export function serveTsxDependencies(network: ExternalNetwork) {
 
 export function serveSqlEngine(network: ExternalNetwork) {
   network.serveFile(
-    "https://sql.js.org/dist/sql-wasm.wasm",
+    "https://cdn.jsdelivr.net/npm/sql.js@1.14.1/dist/sql-wasm.wasm",
     packages.resolve("sql.js/dist/sql-wasm.wasm"),
     "application/wasm",
   );
@@ -120,6 +121,52 @@ export function servePyodide(network: ExternalNetwork) {
       `${PYODIDE_URL}${name}`,
       pyodideFile(name as keyof typeof PYODIDE_FILES),
       contentType,
+    );
+  }
+}
+
+const TYPST_VERSION = "0.7.0";
+
+const TYPST_FILES = {
+  "typst.ts": "dist/esm/contrib/all-in-one-lite.bundle.js",
+  "typst-ts-web-compiler": "pkg/typst_ts_web_compiler_bg.wasm",
+  "typst-ts-renderer": "pkg/typst_ts_renderer_bg.wasm",
+};
+
+const TYPST_FONTS = [
+  "DejaVuSansMono-Bold.ttf",
+  "DejaVuSansMono-BoldOblique.ttf",
+  "DejaVuSansMono-Oblique.ttf",
+  "DejaVuSansMono.ttf",
+  "LibertinusSerif-Bold.otf",
+  "LibertinusSerif-BoldItalic.otf",
+  "LibertinusSerif-Italic.otf",
+  "LibertinusSerif-Regular.otf",
+  "LibertinusSerif-Semibold.otf",
+  "LibertinusSerif-SemiboldItalic.otf",
+  "NewCM10-Bold.otf",
+  "NewCM10-BoldItalic.otf",
+  "NewCM10-Italic.otf",
+  "NewCM10-Regular.otf",
+  "NewCMMath-Bold.otf",
+  "NewCMMath-Book.otf",
+  "NewCMMath-Regular.otf",
+];
+
+/** Typst itself. Its fonts are not on npm, so a font from KaTeX replaces them. */
+export function serveTypst(network: ExternalNetwork) {
+  for (const [name, path] of Object.entries(TYPST_FILES)) {
+    network.serveFile(
+      `https://cdn.jsdelivr.net/npm/@myriaddreamin/${name}@${TYPST_VERSION}/${path}`,
+      packages.resolve(`@myriaddreamin/${name}/${path}`),
+      path.endsWith(".wasm") ? "application/wasm" : "text/javascript",
+    );
+  }
+  for (const font of TYPST_FONTS) {
+    network.serveFile(
+      `https://cdn.jsdelivr.net/gh/typst/typst-assets@v0.13.1/files/fonts/${font}`,
+      packages.resolve("katex/dist/fonts/KaTeX_Main-Regular.ttf"),
+      "font/ttf",
     );
   }
 }

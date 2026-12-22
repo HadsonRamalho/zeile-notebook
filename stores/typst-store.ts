@@ -1,53 +1,29 @@
-export interface TypstSnippet {
-  svg: (o: { mainContent: string }) => Promise<string>;
-  pdf: (o: { mainContent: string }) => Promise<Uint8Array | undefined>;
-  canvas: (container: HTMLElement, o: { mainContent: string }) => Promise<void>;
-  addSource: (path: string, content: string) => void;
-  setCompilerInitOptions: (options: { getModule: () => string }) => void;
-  setRendererInitOptions: (options: { getModule: () => string }) => void;
-}
-
-const TYPST_VERSION = "0.7.0";
-
-const TYPST_BUNDLE_URL = `https://cdn.jsdelivr.net/npm/@myriaddreamin/typst.ts@${TYPST_VERSION}/dist/esm/contrib/all-in-one-lite.bundle.js`;
-
-const TYPST_COMPILER_WASM_URL = `https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-web-compiler@${TYPST_VERSION}/pkg/typst_ts_web_compiler_bg.wasm`;
-
-const TYPST_RENDERER_WASM_URL = `https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-renderer@${TYPST_VERSION}/pkg/typst_ts_renderer_bg.wasm`;
-
-// dynamic import() via Function keeps the bundler from trying to resolve the
-// CDN URL at build time — the package is only fetched when a Typst block exists.
-const dynamicImport = new Function("specifier", "return import(specifier)") as (
-  specifier: string,
-) => Promise<{ $typst: TypstSnippet }>;
-
-let typstPromise: Promise<TypstSnippet> | null = null;
-
-export async function getTypst(): Promise<TypstSnippet> {
-  if (typeof window === "undefined") {
-    throw new Error("Typst can only be loaded in the browser.");
-  }
-
-  if (!typstPromise) {
-    typstPromise = dynamicImport(TYPST_BUNDLE_URL).then((mod) => {
-      mod.$typst.setCompilerInitOptions({
-        getModule: () => TYPST_COMPILER_WASM_URL,
-      });
-      mod.$typst.setRendererInitOptions({
-        getModule: () => TYPST_RENDERER_WASM_URL,
-      });
-      return mod.$typst;
-    });
-  }
-
-  return typstPromise;
-}
+import {
+  InterruptibleWorker,
+  type WorkerRun,
+} from "@/lib/sandbox/interruptible-worker";
+import type { TypstResults, TypstTask } from "@/lib/sandbox/typst-worker";
 
 type SourceMap = Record<string, string>;
 
-const registeredNamespaces = new Map<string, SourceMap>();
+const sources: SourceMap = {};
 const sourceListeners = new Set<() => void>();
-let sourcesVersion = 0;
+
+// Typst has no access to JavaScript, so an ordinary worker is enough: it is
+// there to keep the page responsive and to make a compilation stoppable.
+const compiler = new InterruptibleWorker<
+  TypstTask,
+  TypstResults[keyof TypstResults]
+>(() => new Worker(new URL("../lib/sandbox/typst-worker.ts", import.meta.url)));
+
+export function compileTypst<Format extends keyof TypstResults>(
+  format: Format,
+  content: string,
+): WorkerRun<TypstResults[Format]> {
+  return compiler.run({ format, content, sources }) as WorkerRun<
+    TypstResults[Format]
+  >;
+}
 
 export function typstSourcePath(name: string): string {
   const slug =
@@ -59,21 +35,15 @@ export function typstSourcePath(name: string): string {
   return `/templates/${withExt}`;
 }
 
-export async function registerTypstSources(
-  namespace: string,
-  sources: SourceMap,
-): Promise<string[]> {
-  const typst = await getTypst();
-  const resolved: SourceMap = {};
-  for (const [name, content] of Object.entries(sources)) {
+/** Makes the files importable by every Typst block, and returns their paths. */
+export function registerTypstSources(namedSources: SourceMap): string[] {
+  const paths = Object.entries(namedSources).map(([name, content]) => {
     const path = typstSourcePath(name);
-    typst.addSource(path, content);
-    resolved[path] = content;
-  }
-  registeredNamespaces.set(namespace, resolved);
-  sourcesVersion += 1;
+    sources[path] = content;
+    return path;
+  });
   for (const listener of sourceListeners) listener();
-  return Object.keys(resolved);
+  return [...new Set(paths)];
 }
 
 export function subscribeTypstSources(callback: () => void): () => void {
@@ -81,8 +51,4 @@ export function subscribeTypstSources(callback: () => void): () => void {
   return () => {
     sourceListeners.delete(callback);
   };
-}
-
-export function getTypstSourcesVersion(): number {
-  return sourcesVersion;
 }

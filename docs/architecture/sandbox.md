@@ -1,7 +1,7 @@
 # Sandbox — execução não confiável
 
 Cobre as duas metades do mesmo problema: código de usuário executado no navegador (TSX via
-iframe, Python via Pyodide, SQL via sql.js) e código de usuário compilado/executado no servidor
+iframe, Python via Pyodide, SQL via sql.js, documentos Typst) e código de usuário compilado/executado no servidor
 (`executor/sandbox.rs`, `bwrap`/`prlimit`). São modelos de ameaça diferentes — o dano do lado
 cliente fica local ao navegador de quem executa; o do lado servidor é compartilhado entre
 sessões — mas listados lado a lado para que a assimetria entre eles seja decisão, não acidente.
@@ -78,8 +78,31 @@ por isso não basta. O Worker permite interromper um código que não termina se
 - **Sem página.** `js.document` não existe, e `input()` mostra um erro. `plt.show()` entrega a figura
   como PNG, que aparece no bloco.
 
-O TSX (`lib/sandbox/tsx-sandbox.ts`) roda em iframe, mas ainda sem limite de tempo. sql.js
-(`stores/sql-db-store.ts`) roda na página e precisa do mesmo tratamento.
+O TSX (`lib/sandbox/tsx-sandbox.ts`) roda em iframe, mas ainda sem limite de tempo.
+
+## Cliente: SQL e Typst em Worker comum 🔴
+
+Uma consulta e um documento Typst não têm acesso a JavaScript, então não precisam da origem opaca do
+Python: o risco é travar a aba. Os dois rodam em um Worker comum, criado pela página
+(`lib/sandbox/sql-worker.ts` e `lib/sandbox/typst-worker.ts`). Esse Worker tem a origem do app e
+continua atendido pelo service worker, o que mantém o cache e o uso offline. Um motor que passe a executar
+código do usuário em JavaScript sai daqui e vai para o iframe.
+
+`InterruptibleWorker` (`lib/sandbox/interruptible-worker.ts`) serve aos dois: uma tarefa por vez, 60 s
+de limite sem contar o carregamento do motor, e botão de parar. Interromper é trocar o Worker, porque
+um Worker ocupado não atende mensagens.
+
+- **SQL.** Um banco por caderno (`stores/sql-db-store.ts`), em memória até a página ser recarregada.
+  Trocar o Worker apaga o banco, e o bloco avisa. O resultado para em 10.000 linhas, 100.000 células
+  ou 4 milhões de caracteres (`lib/sandbox/sql-script.ts`), com aviso; o gráfico recebe o mesmo
+  resultado cortado.
+- **Typst.** Um compilador por página (`stores/typst-store.ts`), usado pela prévia e pelas
+  exportações. Só o resultado da edição mais nova aparece: a compilação anterior perde a vez ou, se
+  já começou, tem até 10 s no total para terminar. A prévia aceita até 32 milhões de caracteres.
+- **Desenho do Typst.** O documento decide os links e as imagens do SVG. `lib/sandbox/typst-svg.ts`
+  usa o DOMPurify com a lista do que o Typst escreve: links só `http`, `https`, `mailto` e âncoras;
+  imagens só embutidas; sem script nem eventos. Todo SVG do Typst passa por ele antes de entrar na
+  página ou virar PNG. Cada página do documento é tratada à parte e reaproveitada enquanto não muda.
 
 ## `allow-same-origin` é proibido no iframe TSX, para sempre 🔴 (Q114)
 
@@ -115,12 +138,12 @@ resposta seja "não se aplica, e é por isso":
 
 | Garantia | Servidor | Cliente |
 |---|---|---|
-| Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Python: 60 s, ambiente recriado (Q113). TSX e SQL: **gap conhecido** |
-| Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | Python: 1 MiB, com aviso de corte. TSX e SQL: **gap aceito** — a saída fica na aba do próprio usuário |
+| Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Python: 60 s, ambiente recriado (Q113). SQL e Typst: 60 s, Worker recriado. TSX: **gap conhecido** |
+| Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | Python: 1 MiB, com aviso de corte. SQL: 10.000 linhas, com aviso. Typst: prévia limitada. TSX: **gap aceito** — a saída fica na aba do próprio usuário |
 | Memória | `prlimit --as` | **Gap aceito** — Worker não impõe teto de heap do V8/WASM; dano fica local à aba do próprio usuário |
 | Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — `esm.sh` no importmap do TSX (acima); Python com rede livre e sem a sessão (acima) |
 | Filesystem | `bwrap` com bind read-only, workspace isolado por sessão | Não se aplica — não há filesystem real no navegador |
-| Isolamento de processo | `--unshare-all --die-with-parent --new-session` | iframe `sandbox="allow-scripts"` (sem `allow-same-origin`, Q114) + Worker |
+| Isolamento de processo | `--unshare-all --die-with-parent --new-session` | iframe `sandbox="allow-scripts"` (sem `allow-same-origin`, Q114) + Worker. SQL e Typst: só Worker, sem código JavaScript do usuário |
 
 ## Mudou X ⇒ verifique Y
 
@@ -132,3 +155,5 @@ resposta seja "não se aplica, e é por isso":
   documentado aqui — não adicionar silenciosamente.
 - Atributo `sandbox` de iframe tocado em qualquer bloco ⇒ o teste de guarda do Q114 precisa
   continuar cobrindo esse iframe, não só o do TSX.
+- Versão do Typst muda em `lib/sandbox/typst-worker.ts` ⇒ compare o SVG novo com a lista de
+  `lib/sandbox/typst-svg.ts`: um atributo que falta na lista some do desenho.
