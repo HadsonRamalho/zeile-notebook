@@ -59,4 +59,13 @@ describe("isolamento do código executado no navegador", () => {
       "lib/sandbox/python-frame.ts",
     ]);
   });
+
+  it("só os workers carregam o SQL e o Typst", () => {
+    expect(
+      filesWith(/^import (?!type\b).*"sql\.js"|import\("sql\.js/m),
+    ).toEqual(["lib/sandbox/sql-worker.ts"]);
+    expect(filesWith(/@myriaddreamin\/typst/)).toEqual([
+      "lib/sandbox/typst-worker.ts",
+    ]);
+  });
 });
