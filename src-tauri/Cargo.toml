@@ -26,6 +26,9 @@ tauri-plugin-log = "2"
 uuid = { version = "1.20.0", features = ["v4"] }
 tar = "0.4.46"
 flate2 = "1.1.9"
+hex = "0.4.3"
+hmac = "0.13.0"
+sha2 = "0.11.0"
 
 [target."cfg(windows)".dependencies]
 junction = "1"

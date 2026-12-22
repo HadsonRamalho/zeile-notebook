@@ -16,6 +16,12 @@ remove o ambiente do processo servidor (`DATABASE_URL`, `JWT_SECRET` incluídos)
 o compilador. `RunLimits` (`cpu_secs`, `mem_kb`, `wall_ms`) é aplicado por completo via `prlimit`
 (`--cpu`, `--as`) e `timeout` do tokio — Q107.
 
+Na execução do binário (`run_safe_bin`), escrever a entrada, ler as duas saídas e esperar o fim
+correm juntos sob o mesmo `wall_ms`. Cada fluxo guarda até `MAX_OUTPUT_BYTES` (1 MiB): ao passar
+disso o grupo de processos é encerrado e a execução volta como erro de execução
+(`runtime_error`), com o que coube e o aviso `OUTPUT_LIMIT_NOTICE` no início de `stderr`. Não há
+status próprio no contrato. O log do servidor registra só o tamanho das saídas.
+
 Este é o lado de referência: qualquer garantia nova do lado cliente que pretenda ter paridade
 com o servidor testa a hipótese contra este parágrafo primeiro.
 
@@ -81,6 +87,7 @@ resposta seja "não se aplica, e é por isso":
 | Garantia | Servidor | Cliente |
 |---|---|---|
 | Tempo (`wall_ms`/timeout) | `prlimit --cpu` + `timeout` do tokio | Python: 60 s, ambiente recriado (Q113). TSX e SQL: **gap conhecido** |
+| Tamanho da saída | `MAX_OUTPUT_BYTES` por fluxo, com aviso de corte | Python: 1 MiB, com aviso de corte. TSX e SQL: **gap aceito** — a saída fica na aba do próprio usuário |
 | Memória | `prlimit --as` | **Gap aceito** — Worker não impõe teto de heap do V8/WASM; dano fica local à aba do próprio usuário |
 | Rede | `env_clear()` remove credenciais; sem egress arbitrário do compilador | **Gap conhecido** — `esm.sh` no importmap do TSX (acima); Python com rede livre e sem a sessão (acima) |
 | Filesystem | `bwrap` com bind read-only, workspace isolado por sessão | Não se aplica — não há filesystem real no navegador |
