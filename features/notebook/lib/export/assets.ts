@@ -120,10 +120,9 @@ async function renderDiagram(block: Block): Promise<BlockAsset | null> {
 }
 
 async function renderTypst(block: Block): Promise<BlockAsset | null> {
-  const { getTypst } = await import("@/stores/typst-store");
-  const typst = await getTypst();
-  const bytes = await typst.pdf({ mainContent: block.content });
-  if (!bytes) return null;
+  const { compileTypst } = await import("@/stores/typst-store");
+  const outcome = await compileTypst("pdf", block.content).outcome;
+  if (outcome.kind !== "success") return null;
   const base = safeId(block.id);
   const pdfName = `${base}.pdf`;
   return {
@@ -131,7 +130,7 @@ async function renderTypst(block: Block): Promise<BlockAsset | null> {
     files: [
       {
         name: pdfName,
-        blob: new Blob([bytes as BlobPart], { type: "application/pdf" }),
+        blob: new Blob([outcome.value], { type: "application/pdf" }),
       },
       {
         name: `${base}.typst`,

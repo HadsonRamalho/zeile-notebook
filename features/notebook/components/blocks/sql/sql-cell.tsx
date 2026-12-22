@@ -1,13 +1,14 @@
 "use client";
 
-import { catchError } from "@catcherjs/core";
 import { sql } from "@codemirror/lang-sql";
 import { EditorView } from "@codemirror/view";
 import { vscodeDark, vscodeLight } from "@uiw/codemirror-theme-vscode";
 import CodeMirror from "@uiw/react-codemirror";
 import { Database, Terminal } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useIsSlow } from "@/features/notebook/hooks/use-is-slow";
 import {
   type CellValue,
   clearCellResult,
@@ -15,16 +16,24 @@ import {
 } from "@/features/notebook/stores/cell-results-store";
 import { useIsTouchDevice } from "@/hooks/use-is-touch-device";
 import { useLocalStorage } from "@/hooks/use-local-storage";
+import {
+  WORKER_TIME_LIMIT_MS,
+  type WorkerOutcome,
+  type WorkerRun,
+} from "@/lib/sandbox/interruptible-worker";
+import type { SqlOutput } from "@/lib/sandbox/sql-script";
 import { getNotebookDatabase } from "@/stores/sql-db-store";
 import { RunButton } from "../default/run-button";
 
 export const defaultSqlContent =
   "create table if not exists people (id integer primary key, name text);\ninsert into people (name) values ('Ada Lovelace');\nselect * from people;";
 
-interface QueryExecResult {
-  columns: string[];
-  values: unknown[][];
-}
+type SqlPhase = "preparing" | "executing";
+
+const PHASE_LABEL_KEYS: Record<SqlPhase, string> = {
+  preparing: "preparing",
+  executing: "executing",
+};
 
 interface SqlCellProps {
   content: string;
@@ -41,24 +50,17 @@ export function SqlCell({
   notebookId,
   blockId,
 }: SqlCellProps) {
+  const t = useTranslations("sql");
   const { resolvedTheme } = useTheme();
   const isTouchDevice = useIsTouchDevice();
   const [fontSize] = useLocalStorage<number>("editor-font-size", 14);
   const localContentRef = useRef(content);
-  const [isRunning, setIsRunning] = useState(false);
-  const [results, setResults] = useState<QueryExecResult[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [dbReady, setDbReady] = useState(false);
+  const [phase, setPhase] = useState<SqlPhase | null>(null);
+  const [outcome, setOutcome] = useState<WorkerOutcome<SqlOutput> | null>(null);
+  const runRef = useRef<WorkerRun<SqlOutput> | null>(null);
+  const isSlow = useIsSlow(phase !== null);
 
-  useEffect(() => {
-    let cancelled = false;
-    getNotebookDatabase(notebookId).then(() => {
-      if (!cancelled) setDbReady(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [notebookId]);
+  useEffect(() => getNotebookDatabase(notebookId).prepare(), [notebookId]);
 
   const extensions = useMemo(
     () => [
@@ -77,40 +79,65 @@ export function SqlCell({
     [onChange],
   );
 
-  const handleRun = useCallback(async () => {
-    setIsRunning(true);
-    setError(null);
-    const result = await catchError(
-      (async () => {
-        const db = await getNotebookDatabase(notebookId);
-        return db.exec(localContentRef.current);
-      })(),
+  async function handleRun() {
+    if (runRef.current) return;
+    setPhase("preparing");
+    const run = getNotebookDatabase(notebookId).run(
+      localContentRef.current,
+      () => setPhase("executing"),
     );
-    if (result.isErr()) {
-      setResults(null);
-      setError(
-        result.error instanceof Error
-          ? result.error.message
-          : "Erro ao executar SQL",
-      );
-      if (blockId) clearCellResult(blockId);
+    runRef.current = run;
+    const next = await run.outcome;
+
+    runRef.current = null;
+    setPhase(null);
+    setOutcome(next);
+    if (!blockId) return;
+    const first = next.kind === "success" ? next.value.tables[0] : undefined;
+    if (first) {
+      publishCellResult(blockId, {
+        columns: first.columns,
+        rows: first.values as CellValue[][],
+      });
     } else {
-      const execResults = result.data;
-      setResults(execResults);
-      if (blockId) {
-        const first = execResults[0];
-        if (first) {
-          publishCellResult(blockId, {
-            columns: first.columns,
-            rows: first.values as CellValue[][],
-          });
-        } else {
-          clearCellResult(blockId);
-        }
-      }
+      clearCellResult(blockId);
     }
-    setIsRunning(false);
-  }, [notebookId, blockId]);
+  }
+
+  function describe(): { error: string; notice: string } {
+    switch (outcome?.kind) {
+      case undefined:
+        return { error: "", notice: "" };
+      case "success":
+        return {
+          error: "",
+          notice: outcome.value.truncated ? t("truncated") : "",
+        };
+      case "error":
+        return { error: outcome.message || t("failed"), notice: "" };
+      case "timeout":
+        return {
+          error: t("timed_out", { seconds: WORKER_TIME_LIMIT_MS / 1000 }),
+          notice: t("state_lost"),
+        };
+      case "stopped":
+        return {
+          error: "",
+          notice: outcome.started
+            ? `${t("stopped")} ${t("state_lost")}`
+            : t("stopped"),
+        };
+      case "crashed":
+        return { error: t("crashed"), notice: t("state_lost") };
+      case "unavailable":
+        return { error: t("unavailable"), notice: "" };
+    }
+  }
+
+  const { error, notice } = phase ? { error: "", notice: "" } : describe();
+  const progress = phase && isSlow ? t(PHASE_LABEL_KEYS[phase]) : "";
+  const status = phase ? progress : notice;
+  const tables = outcome?.kind === "success" ? outcome.value.tables : null;
 
   return (
     <div className="flex w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
@@ -122,13 +149,14 @@ export function SqlCell({
           </span>
           <span className="hidden items-center gap-1 text-xs text-muted-foreground/70 sm:flex">
             <Database size={12} />
-            Banco compartilhado por este caderno
+            {t("shared_database")}
           </span>
         </div>
         <RunButton
-          isRunning={isRunning}
-          isLoading={!dbReady}
+          isRunning={phase !== null}
+          isLoading={false}
           handleRun={handleRun}
+          onStop={() => runRef.current?.stop()}
         />
       </div>
 
@@ -168,13 +196,24 @@ export function SqlCell({
         </p>
       )}
 
-      {results && results.length === 0 && !error && (
+      <p
+        role="status"
+        className={
+          status
+            ? "border-t border-border px-3 py-2 text-sm text-muted-foreground"
+            : "sr-only"
+        }
+      >
+        {status}
+      </p>
+
+      {tables?.length === 0 && (
         <p className="border-t border-border px-3 py-2 text-sm text-muted-foreground">
-          Comando executado, sem resultados para exibir.
+          {t("no_results")}
         </p>
       )}
 
-      {results?.map((result, resultIndex) => (
+      {tables?.map((result, resultIndex) => (
         <div
           // biome-ignore lint/suspicious/noArrayIndexKey: results have no stable identity across runs
           key={resultIndex}

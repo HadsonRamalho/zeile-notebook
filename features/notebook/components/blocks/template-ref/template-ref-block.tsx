@@ -179,7 +179,7 @@ export function TemplateReferenceBlock({
 
     let active = true;
     setResolution({ status: "loading" });
-    getTemplate(templateId, version).then(async (result) => {
+    getTemplate(templateId, version).then((result) => {
       if (!active) return;
       if (result.isErr()) {
         setResolution({
@@ -196,16 +196,11 @@ export function TemplateReferenceBlock({
         setResolution({ status: "empty", name: resolved.name });
         return;
       }
-      const paths = await registerTypstSources(
-        resolved.id,
-        resolved.version.namedSources,
-      );
-      if (!active) return;
       setResolution({
         status: "ready",
         name: resolved.name,
         version: resolved.version.version,
-        paths,
+        paths: registerTypstSources(resolved.version.namedSources),
       });
     });
     return () => {
