@@ -935,5 +935,11 @@
     "creating_notebook": "Criando um novo caderno...",
     "loading": "Carregando",
     "loading_ellipsis": "Carregando..."
+  },
+  "desktop_shell": {
+    "port_in_use_title": "Outro programa está usando a porta do Zeile",
+    "port_in_use_body": "O Zeile precisa da porta {port}, mas quem responde nela não é esta cópia do aplicativo. Feche o outro programa, ou a outra janela do Zeile, e abra o Zeile de novo.",
+    "frontend_unavailable_title": "Não foi possível iniciar o Zeile",
+    "frontend_unavailable_body": "A interface do aplicativo não respondeu a tempo. Feche esta janela e abra o Zeile de novo. Se continuar acontecendo, reinstale o aplicativo."
   }
 }

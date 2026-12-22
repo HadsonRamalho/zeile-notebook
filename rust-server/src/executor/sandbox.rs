@@ -1,8 +1,12 @@
 use std::path::Path;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::time::Instant;
 
+use super::failure::CompileFailure;
 use crate::file::{RunLimits, internal_prlimit_args};
 
 pub const MOUNT_POINT: &str = "/app";
@@ -32,6 +36,105 @@ pub const COMPILE_TMPFS_MB: u64 = 512;
 
 pub const COMPILE_MAX_PROCESSES: u64 = 512;
 
+pub const COMPILE_MAX_FILE_MB: u64 = 256;
+
+/// Large enough for the preprocessed form of every standard C++ header at once.
+pub const COMPILE_MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+
+pub const COMPILE_MAX_STDERR_BYTES: usize = 256 * 1024;
+
+const REAP_GRACE: Duration = Duration::from_secs(5);
+
+const EXIT_CANNOT_EXECUTE: i32 = 126;
+
+const EXIT_NOT_FOUND: i32 = 127;
+
+const EXIT_SIGNAL_BASE: i32 = 128;
+
+#[derive(Debug)]
+pub struct CompilerOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+impl CompilerOutput {
+    pub fn success(&self) -> bool {
+        self.status.success()
+    }
+
+    /// bwrap and prlimit report a child killed by a signal as `128 + signal`.
+    pub fn killed_by_signal(&self) -> bool {
+        self.status.code().is_none_or(|c| c > EXIT_SIGNAL_BASE)
+    }
+
+    pub fn diagnostics(&self) -> String {
+        let mut text = String::from_utf8_lossy(&self.stderr).to_string();
+
+        if self.stderr_truncated {
+            text.push_str("\n[...]\n");
+        }
+
+        text
+    }
+}
+
+/// Kills the whole process group when the compilation is abandoned: on timeout
+/// or because the request that started it was dropped.
+struct ProcessGroup(Option<u32>);
+
+impl ProcessGroup {
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take().and_then(|p| libc::pid_t::try_from(p).ok()) {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Keeps at most `limit` bytes but reads to the end, so the writer never blocks.
+async fn read_capped<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 16 * 1024];
+
+    loop {
+        let read = reader.read(&mut chunk).await?;
+
+        if read == 0 {
+            return Ok((kept, truncated));
+        }
+
+        let room = limit - kept.len();
+        kept.extend_from_slice(&chunk[..read.min(room)]);
+        truncated |= read > room;
+    }
+}
+
+fn program_name(program: &str) -> String {
+    Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| program.to_string())
+}
+
 #[derive(Clone)]
 pub struct CompileSandbox {
     pub workdir: String,
@@ -39,6 +142,7 @@ pub struct CompileSandbox {
     pub cache: Option<String>,
     pub env: Vec<(String, String)>,
     pub limits: RunLimits,
+    pub deadline: Option<Instant>,
 }
 
 impl CompileSandbox {
@@ -49,7 +153,16 @@ impl CompileSandbox {
             cache: None,
             env: Vec::new(),
             limits: COMPILE_LIMITS,
+            deadline: None,
         }
+    }
+
+    /// Applies `limits` and makes their wall time a budget shared by every
+    /// later `run`, instead of a fresh allowance for each one.
+    pub fn with_shared_budget(mut self, limits: RunLimits) -> Self {
+        self.limits = limits;
+        self.deadline = Some(Instant::now() + Duration::from_millis(limits.wall_ms));
+        self
     }
 
     pub fn with_shared_cache(mut self) -> Self {
@@ -77,7 +190,7 @@ impl CompileSandbox {
         }
 
         match path.parent().and_then(|p| p.to_str()) {
-            Some(dir) if dir != "/usr/bin" && dir != "/bin" => self.with_toolchain(dir),
+            Some(dir) if !dir.starts_with("/usr/") && dir != "/bin" => self.with_toolchain(dir),
             _ => self,
         }
     }
@@ -138,7 +251,12 @@ impl CompileSandbox {
         args.push("--chdir".into());
         args.push(MOUNT_POINT.into());
 
-        args.extend(internal_prlimit_args(COMPILE_MAX_PROCESSES));
+        let mut inner = internal_prlimit_args(COMPILE_MAX_PROCESSES);
+        inner.insert(
+            inner.len() - 1,
+            format!("--fsize={}", COMPILE_MAX_FILE_MB * 1024 * 1024),
+        );
+        args.extend(inner);
 
         args
     }
@@ -165,17 +283,90 @@ impl CompileSandbox {
         &self,
         program: &str,
         program_args: &[&str],
-    ) -> Result<std::process::Output, String> {
-        let execution = self.command(program, program_args).output();
+    ) -> Result<CompilerOutput, CompileFailure> {
+        let invocation = |detail: String| CompileFailure::Invocation {
+            program: program_name(program),
+            detail,
+        };
 
-        match tokio::time::timeout(Duration::from_millis(self.limits.wall_ms), execution).await {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(e)) => Err(format!("Failed to invoke {}: {}", program, e)),
-            Err(_) => Err(format!(
-                "Compilation exceeded {}s and was interrupted.",
-                self.limits.wall_ms / 1000
-            )),
+        let mut cmd = self.command(program, program_args);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        let started = Instant::now();
+        let mut child = cmd.spawn().map_err(|e| invocation(e.to_string()))?;
+        let mut group = ProcessGroup(child.id());
+
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            return Err(invocation("no output pipes".to_string()));
+        };
+
+        let wall = started + Duration::from_millis(self.limits.wall_ms);
+        let deadline = self.deadline.map_or(wall, |d| d.min(wall));
+
+        let finished = tokio::time::timeout_at(deadline, async {
+            tokio::try_join!(
+                child.wait(),
+                read_capped(&mut stdout, COMPILE_MAX_STDOUT_BYTES),
+                read_capped(&mut stderr, COMPILE_MAX_STDERR_BYTES),
+            )
+        })
+        .await;
+
+        let output = match finished {
+            Ok(Ok((status, out, err))) => {
+                group.disarm();
+                CompilerOutput {
+                    status,
+                    stdout: out.0,
+                    stderr: err.0,
+                    stdout_truncated: out.1,
+                    stderr_truncated: err.1,
+                }
+            }
+            Ok(Err(e)) => return Err(invocation(e.to_string())),
+            Err(_) => {
+                group.kill();
+
+                // The pipes only reach the end once every process inside is gone.
+                let reaped = tokio::time::timeout(REAP_GRACE, async {
+                    tokio::join!(
+                        child.wait(),
+                        read_capped(&mut stdout, 0),
+                        read_capped(&mut stderr, 0),
+                    )
+                })
+                .await;
+
+                if reaped.is_err() {
+                    tracing::error!("compiler still running {REAP_GRACE:?} after being killed");
+                }
+
+                return Err(CompileFailure::Timeout {
+                    limit_secs: self.limits.wall_ms / 1000,
+                });
+            }
+        };
+
+        let never_started = matches!(
+            output.status.code(),
+            Some(EXIT_CANNOT_EXECUTE | EXIT_NOT_FOUND)
+        ) || (!output.success() && output.stderr.starts_with(b"bwrap: "));
+
+        if never_started {
+            tracing::error!("{program} did not start: {}", output.diagnostics().trim());
+            return Err(invocation(
+                "compilador indisponível no ambiente isolado".to_string(),
+            ));
         }
+
+        Ok(output)
     }
 }
 
@@ -279,7 +470,7 @@ mod tests {
 
         std::fs::remove_dir_all(dir).ok();
 
-        assert!(error.contains("interrupted"), "{error}");
+        assert!(error.to_string().contains("interrupted"), "{error}");
     }
 
     #[test]

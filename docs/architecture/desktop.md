@@ -49,8 +49,32 @@ geral.
 publica instalador sem esse gate verde — decisão já efetiva, listada aqui só para o índice de
 `desktop.md` ficar completo.
 
+## O shell confirma quem responde nas portas locais 🔴
+
+Porta aberta não prova que o processo é o que o shell iniciou. Antes de abrir a janela e antes
+de pedir o encerramento, `src-tauri/src/local_peer.rs` envia um nonce aleatório e exige de volta
+`HMAC-SHA256(segredo, "zeile-shell/v1/<papel>/<nonce>")`. O segredo é um por processo, vai só
+pelo ambiente (`ZEILE_SHELL_TOKEN`) e nunca pelo socket. O papel (`backend`, `frontend`,
+`shutdown`) faz parte da mensagem, então a prova de um uso não serve para outro.
+
+| Situação | O que o shell faz |
+|---|---|
+| backend e Next confirmados | abre a janela |
+| porta ocupada por quem não prova a identidade | mostra o aviso com o número da porta; não carrega a página |
+| Next não subiu | mostra o aviso de falha ao iniciar |
+| backend não subiu e a porta está livre | abre a janela: conta de nuvem funciona sem o backend local |
+
+Em desenvolvimento o Next vem do `pnpm dev`, que o shell não iniciou; só o backend é confirmado.
+
+`local_peer.rs` e `notice.rs` não podem depender do Tauri: `rust-server` os compila nos próprios
+testes (`routes/desktop_shell_test.rs`), sem as bibliotecas de sistema da webview, contra o
+roteador real. `contracts/shell-identity.json` fixa a prova para os três lados.
+
 ## Mudou X ⇒ verifique Y
 
+- Mensagem, cabeçalho ou papel da prova de identidade ⇒ `local_peer.rs`,
+  `controllers/shell_identity.rs`, `app/api/internal/identity/route.ts` e
+  `contracts/shell-identity.json` mudam juntos.
 - Linguagem/runtime executável novo ⇒ entra em `executor/capabilities.rs` antes de o frontend
   saber que existe (Q104) — nunca detecção de plataforma no cliente.
 - Novo caveat de dependência de sistema reportado em alguma distro ⇒ testar primeiro se o

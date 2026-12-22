@@ -43,7 +43,12 @@ pub const GLOBAL_ORIGIN: Quota = Quota::new(2000, 60);
 
 pub const OFF_VAR: &str = "ZEILE_RATE_LIMIT_OFF";
 
-const EXEMPT_PATHS: [&str; 3] = ["/health/live", "/health/ready", "/internal/shutdown"];
+const EXEMPT_PATHS: [&str; 4] = [
+    "/health/live",
+    "/health/ready",
+    "/internal/identity",
+    "/internal/shutdown",
+];
 
 pub fn global_limit_off() -> bool {
     std::env::var(OFF_VAR).is_ok_and(|value| {
