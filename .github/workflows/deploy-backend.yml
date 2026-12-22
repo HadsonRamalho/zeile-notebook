@@ -53,7 +53,10 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: ${{ secrets.DEPLOY_PORT || 22 }}
           script: |
+            set -e
             cd ~/docs/rust-server
             docker compose -f docker-compose.yml pull api
+            # Leaves the running container alone when the host is not ready for the image.
+            docker compose -f docker-compose.yml run --rm --no-deps -T api ./preflight.sh
             docker compose -f docker-compose.yml up -d api
             docker image prune -f

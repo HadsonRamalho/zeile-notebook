@@ -57,11 +57,9 @@ aprovado.
 
 `rust-server/scripts/install_ci_toolchains.sh` instala as ferramentas no runner, com versão e
 checksum fixos, e confere que o `bwrap` isola processos, rede e arquivos. As versões acompanham o
-`rust-server/Dockerfile`, com duas diferenças:
-
-- o `Dockerfile` instala o `wasmtime` mais recente; o script fixa uma versão;
-- Go e Zig ficam fora de `/usr/bin`, e o sandbox de compilação só procura em `/usr/bin` e `/bin`. O
-  script define `GO_PATH`, `ZIG_PATH` e `CPP_PATH` com o caminho completo.
+`rust-server/Dockerfile`, e o job `container-test` reprova se as de Go, Zig ou wasmtime divergirem.
+O script também define `GO_PATH`, `ZIG_PATH` e `CPP_PATH`. A imagem não define nenhuma delas: o
+servidor acha os compiladores pelo `PATH`.
 
 Para rodar tudo na sua máquina, com as ferramentas instaladas e um Postgres descartável e vazio (um
 dos testes aplica as migrations do zero):
@@ -71,6 +69,22 @@ ZEILE_REQUIRE_TOOLCHAINS=1 \
 TEST_MIGRATION_DATABASE_URL=postgres://zeile:zeilepass@localhost:5432/zeile_migration_test \
 cargo test --manifest-path rust-server/Cargo.toml
 ```
+
+## A imagem do servidor é testada como em produção 🔴
+
+O job `container-test` constrói a imagem, sobe `rust-server/docker-compose.yml` com um Postgres e
+executa as quatro linguagens pela API. Também confere o usuário, as capabilities, os limites, os
+donos dos arquivos e que cada permissão concedida é necessária. As opções e os motivos estão em
+[container.md](container.md). Para rodar na sua máquina:
+
+```bash
+docker build -t zeile-server:local -f rust-server/Dockerfile .
+sudo bash rust-server/container/install_apparmor.sh   # só em host com AppArmor
+bash rust-server/container/test.sh zeile-server:local
+```
+
+`rust-server/container/check_config.mjs` examina todos os arquivos compose do repositório e não
+precisa da imagem. `check_config.selftest.mjs` prova que ele recusa cada configuração proibida.
 
 ## Testes de navegador 🔴
 
@@ -111,6 +125,8 @@ Service workers ficam desligados, porque as requisições deles não passariam p
 - Regra de precedência de permissão muda em `engine.ts` **ou** em `permissions.rs` ⇒ os dois
   precisam mudar juntos; o teste de paridade cross-linguagem acusa se um ficar atrás.
 - Teste de migration novo ⇒ confirme que roda contra Postgres real no CI, não só compila.
+- Opção do container muda em um arquivo compose ⇒ rode `node rust-server/container/check_config.mjs`
+  e atualize [container.md](container.md).
 - Versão de compilador muda no `rust-server/Dockerfile` ⇒ atualize versão e checksum em
   `install_ci_toolchains.sh`.
 - URL de CDN muda em um bloco ⇒ atualize `e2e/support/cdn.ts`.

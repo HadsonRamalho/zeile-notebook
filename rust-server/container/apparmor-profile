@@ -1,0 +1,59 @@
+# AppArmor profile of the server container: Docker's default profile
+# (moby/profiles apparmor) plus what bubblewrap needs to build the code sandbox.
+# Installed by install_apparmor.sh.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile zeile-server flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+
+  # Differences from Docker's default, which denies all four.
+  userns,
+  mount,
+  umount,
+  pivot_root,
+
+  network,
+  unix,
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network atmsvc,
+  deny network irda,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+
+  # The container has no capability; these only apply inside the user namespace
+  # that bubblewrap creates.
+  capability,
+  file,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny @{PROC}/keys rwklx,
+  deny @{PROC}/timer_list rwklx,
+  deny @{PROC}/acpi/** rwklx,
+  deny @{PROC}/scsi/** rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=zeile-server,
+  ptrace (trace,tracedby,read,readby) peer=zeile-server,
+}
