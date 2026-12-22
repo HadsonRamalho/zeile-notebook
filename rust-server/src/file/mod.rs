@@ -2,9 +2,9 @@ use chrono::Local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Instant;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 use tracing::{error, info, warn};
@@ -20,6 +20,20 @@ pub const MAX_FILE_KB: u64 = 32 * 1024;
 pub const MAX_DESCRIPTORS: u64 = 64;
 
 pub const TMPFS_MB: u64 = 64;
+
+/// Ceiling for each captured stream. A run that goes past it is stopped and
+/// reported as a runtime error: what fit is kept and `OUTPUT_LIMIT_NOTICE` opens
+/// `stderr`, so callers that only show the start of `stderr` still show it.
+pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+pub const OUTPUT_LIMIT_NOTICE: &str =
+    "Error: Execution interrupted. The output exceeded the 1 MiB limit and was truncated.";
+
+/// How long to keep reading after the program ends. A descendant may still hold
+/// the pipes open, so end-of-file is not guaranteed.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+
+const REAP_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimits {
@@ -187,6 +201,78 @@ pub fn run_envelope_args(binary_path: &str, limits: RunLimits) -> Vec<String> {
     args
 }
 
+enum ReadStop {
+    Limit,
+    Io(std::io::Error),
+}
+
+async fn read_capped(
+    source: Option<impl AsyncRead + Unpin>,
+    captured: &mut Vec<u8>,
+) -> Result<(), ReadStop> {
+    let Some(mut source) = source else {
+        return Ok(());
+    };
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        let read = source.read(&mut chunk).await.map_err(ReadStop::Io)?;
+        if read == 0 {
+            return Ok(());
+        }
+        let room = MAX_OUTPUT_BYTES - captured.len();
+        captured.extend_from_slice(&chunk[..read.min(room)]);
+        if read > room {
+            return Err(ReadStop::Limit);
+        }
+    }
+}
+
+/// Removes a multi-byte character that the ceiling split in half.
+fn drop_split_char(bytes: &mut Vec<u8>) {
+    for back in 1..=bytes.len().min(3) {
+        let start = bytes.len() - back;
+        let width = match bytes[start] {
+            0x80..=0xBF => continue,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        if width > back {
+            bytes.truncate(start);
+        }
+        return;
+    }
+}
+
+/// Kills the whole process group on drop, which also covers a caller that
+/// abandons the run halfway.
+struct ProcessGroup(Option<u32>);
+
+impl ProcessGroup {
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take().and_then(|pid| i32::try_from(pid).ok()) {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+enum RunEnd {
+    Exited(ExitStatus),
+    OutputLimit,
+    TimedOut,
+    Failed(std::io::Error),
+}
+
 pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLimits) -> RunOutcome {
     let path_obj = Path::new(binary_path);
     if !path_obj.exists() {
@@ -206,21 +292,22 @@ pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLim
     cmd.env_clear();
     cmd.env("PATH", "/usr/bin:/bin");
 
-    #[cfg(unix)]
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setpgid(0, 0);
-            Ok(())
-        });
-    }
-
     info!("COMMAND: {:?}", cmd);
 
+    run_command(cmd, stdin, limits.wall_ms).await
+}
+
+/// Writing the input, reading both streams and waiting for the exit all run
+/// together under `wall_ms`, so none of them can block the others.
+async fn run_command(mut cmd: Command, stdin: Option<&str>, wall_ms: u64) -> RunOutcome {
     let stdin_cfg = if stdin.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     };
+
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let started = Instant::now();
 
@@ -228,6 +315,7 @@ pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLim
         .stdin(stdin_cfg)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
     {
         Ok(c) => c,
@@ -243,80 +331,120 @@ pub async fn run_safe_bin(binary_path: &str, stdin: Option<&str>, limits: RunLim
         }
     };
 
-    if let Some(input) = stdin
-        && let Some(mut sink) = child.stdin.take()
-    {
-        sink.write_all(input.as_bytes()).await.ok();
-        sink.flush().await.ok();
+    let mut group = ProcessGroup(child.id());
+    info!("Sandbox started in process group PGID: {:?}", child.id());
+
+    let sink = child.stdin.take();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+
+    let end = {
+        let write = async move {
+            if let (Some(input), Some(mut sink)) = (stdin, sink) {
+                // A program may legitimately stop reading before the input ends.
+                sink.write_all(input.as_bytes()).await.ok();
+            }
+        };
+        let read = async {
+            tokio::try_join!(
+                read_capped(stdout_pipe, &mut stdout),
+                read_capped(stderr_pipe, &mut stderr)
+            )
+        };
+        let deadline = tokio::time::sleep(Duration::from_millis(wall_ms));
+        tokio::pin!(write, read, deadline);
+
+        let mut writing = true;
+        let mut reading = true;
+
+        let end = loop {
+            tokio::select! {
+                result = &mut read, if reading => match result {
+                    Ok(_) => reading = false,
+                    Err(ReadStop::Limit) => break RunEnd::OutputLimit,
+                    Err(ReadStop::Io(e)) => break RunEnd::Failed(e),
+                },
+                _ = &mut write, if writing => writing = false,
+                status = child.wait() => break match status {
+                    Ok(status) => RunEnd::Exited(status),
+                    Err(e) => RunEnd::Failed(e),
+                },
+                _ = &mut deadline => break RunEnd::TimedOut,
+            }
+        };
+
+        group.kill();
+
+        match end {
+            RunEnd::Exited(status) if reading => match timeout(DRAIN_GRACE, &mut read).await {
+                Ok(Err(ReadStop::Limit)) => RunEnd::OutputLimit,
+                Ok(Err(ReadStop::Io(e))) => RunEnd::Failed(e),
+                Ok(Ok(_)) | Err(_) => RunEnd::Exited(status),
+            },
+            end => end,
+        }
+    };
+
+    if !matches!(end, RunEnd::Exited(_)) && timeout(REAP_GRACE, child.wait()).await.is_err() {
+        warn!("Sandbox process did not exit in time; it will be reaped in the background");
     }
 
-    let pid = child.id().expect("Failed to obtain PID");
-    info!("Sandbox started in process group PGID: {}", pid);
+    let wall_ms = started.elapsed().as_millis() as u64;
+    info!(
+        "Captured {} bytes of stdout and {} bytes of stderr in {} ms",
+        stdout.len(),
+        stderr.len(),
+        wall_ms
+    );
 
-    match timeout(
-        Duration::from_millis(limits.wall_ms),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => {
-            std::process::Command::new("kill")
-                .args(["-9", &format!("-{}", pid)])
-                .output()
-                .ok();
-
-            let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&output.stderr).to_string();
-            let exit_status = output.status;
-
-            info!("EXIT STATUS: {}", exit_status);
-
-            if !stdout_str.is_empty() {
-                info!("CAPTURED STDOUT:\n{}", stdout_str);
-            }
-            if !stderr_str.is_empty() {
-                error!("CAPTURED STDERR:\n{}", stderr_str);
-            }
-
+    match end {
+        RunEnd::Exited(status) => {
+            info!("EXIT STATUS: {}", status);
             RunOutcome {
-                stdout: stdout_str,
-                stderr: stderr_str,
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr).into_owned(),
                 timed_out: false,
-                exit_ok: exit_status.success(),
-                wall_ms: started.elapsed().as_millis() as u64,
+                exit_ok: status.success(),
+                wall_ms,
             }
         }
-        Ok(Err(e)) => {
-            std::process::Command::new("kill")
-                .args(["-9", &format!("-{}", pid)])
-                .output()
-                .ok();
+        RunEnd::OutputLimit => {
+            warn!("Output limit reached; process group terminated");
+            drop_split_char(&mut stdout);
+            drop_split_char(&mut stderr);
+            let mut message = OUTPUT_LIMIT_NOTICE.to_string();
+            if !stderr.is_empty() {
+                message.push('\n');
+                message.push_str(&String::from_utf8_lossy(&stderr));
+            }
+            RunOutcome {
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                stderr: message,
+                timed_out: false,
+                exit_ok: false,
+                wall_ms,
+            }
+        }
+        RunEnd::Failed(e) => {
             error!("I/O ERROR in container: {}", e);
             RunOutcome {
                 stdout: "".into(),
                 stderr: format!("Internal sandbox error: {}", e),
                 timed_out: false,
                 exit_ok: false,
-                wall_ms: started.elapsed().as_millis() as u64,
+                wall_ms,
             }
         }
-        Err(_) => {
-            error!("TIMEOUT DETECTED! Terminating Process Group (PGID) {}", pid);
-
-            let kill_cmd = std::process::Command::new("kill")
-                .args(["-9", &format!("-{}", pid)])
-                .output();
-
-            if let Err(e) = kill_cmd {
-                error!("CRITICAL FAILURE KILLING PROCESSES: {}", e);
-            }
-
+        RunEnd::TimedOut => {
+            error!("TIMEOUT DETECTED! Process group terminated");
             RunOutcome {
                 stdout: "".into(),
                 stderr: "Error: Execution interrupted. The code took too long to respond (infinite loop or timeout).".into(),
                 timed_out: true,
                 exit_ok: false,
-                wall_ms: started.elapsed().as_millis() as u64,
+                wall_ms,
             }
         }
     }
@@ -398,6 +526,9 @@ pub async fn register_log(
 
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod run_limits_tests;
 
 #[cfg(test)]
 mod tests {
