@@ -89,6 +89,12 @@ describe("isolamento do código executado no navegador", () => {
     );
     expect(filesWith(/sql\.js\.org/)).toEqual([]);
   });
+
+  it("todo pacote do unpkg tem versão exata", () => {
+    const withoutVersion =
+      /unpkg\.com\/(?!(?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+\/)/;
+    expect(filesWith(withoutVersion)).toEqual([]);
+  });
 });
 
 /** Addresses the app does not load code, fonts or data from. */
