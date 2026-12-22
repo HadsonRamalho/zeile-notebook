@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{
     Json,
     extract::{Path, State},
+    response::{IntoResponse, Response},
 };
 use hyper::{HeaderMap, StatusCode};
 use serde_json::json;
@@ -28,7 +29,7 @@ use super::entity::{
     Challenge, ChallengeDifficulty, JudgeMode, NewChallenge, NewSubmission, NewTestCase,
     SubmissionStatus, UpdateChallenge, Verdict,
 };
-use super::judge::{judge_submission, limits_for, normalize};
+use super::judge::{judge_submission, limits_for, normalize, time_budget_message};
 use super::repository;
 use super::service::{check_property_spec, check_stored_cases, require_notebook};
 
@@ -363,7 +364,7 @@ pub async fn api_submit(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Json(payload): Json<SubmitRequest>,
-) -> Result<(StatusCode, Json<SubmissionView>), ApiError> {
+) -> Result<Response, ApiError> {
     let user_id = extract_claims_from_header(&headers).await?.1.id;
     let mut conn = conn_from(&state).await?;
     let ch = repository::get_challenge_by_id(&mut conn, id).await?;
@@ -398,6 +399,11 @@ pub async fn api_submit(
     )
     .await?;
 
+    let ticket = match state.executions.admit(user_id) {
+        Ok(ticket) => ticket,
+        Err(full) => return Ok(full.into_response()),
+    };
+
     let new_submission = NewSubmission {
         id: Uuid::new_v4(),
         challenge_id: id,
@@ -413,11 +419,11 @@ pub async fn api_submit(
         let state = state.clone();
         let submission_id = submission.id;
         tokio::spawn(async move {
-            judge_submission(state, submission_id).await;
+            judge_submission(state, submission_id, ticket).await;
         });
     }
 
-    Ok((StatusCode::ACCEPTED, Json(submission.into_view(Vec::new()))))
+    Ok((StatusCode::ACCEPTED, Json(submission.into_view(Vec::new()))).into_response())
 }
 
 #[utoipa::path(post, path = "/challenge/{id}/run", request_body = SubmitRequest, responses((status = CREATED, body = RunSamplesResponse), (status = 401, body = ApiError)))]
@@ -426,7 +432,7 @@ pub async fn api_run_samples(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Json(payload): Json<SubmitRequest>,
-) -> Result<Json<RunSamplesResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let user_id = extract_claims_from_header(&headers).await?.1.id;
     let mut conn = conn_from(&state).await?;
     let ch = repository::get_challenge_by_id(&mut conn, id).await?;
@@ -467,7 +473,15 @@ pub async fn api_run_samples(
     let limits = limits_for(ch.time_limit_ms, ch.mem_limit_kb);
     let session = format!("run_{}", Uuid::new_v4());
 
-    let _permit = state.judge_semaphore.clone().acquire_owned().await;
+    // Waiting for a slot must not keep a database connection busy.
+    drop(conn);
+
+    let ticket = match state.executions.admit(user_id) {
+        Ok(ticket) => ticket,
+        Err(full) => return Ok(full.into_response()),
+    };
+    let _permit = ticket.start().await;
+    let deadline = tokio::time::Instant::now() + state.evaluation_limit;
 
     let bin = match compile_code(&payload.language.to_string(), &payload.code, &session).await {
         Ok(b) => b,
@@ -476,12 +490,23 @@ pub async fn api_run_samples(
             return Ok(Json(RunSamplesResponse {
                 compile_error: Some(trimmed),
                 results: Vec::new(),
-            }));
+            })
+            .into_response());
         }
     };
 
     let mut results = Vec::new();
     for case in samples {
+        if tokio::time::Instant::now() >= deadline {
+            results.push(SampleResultView {
+                input: case.input,
+                expected: case.expected,
+                stdout: String::new(),
+                stderr: Some(time_budget_message(state.evaluation_limit)),
+                verdict: Verdict::Tle,
+            });
+            continue;
+        }
         let run = run_compiled(&bin, Some(&case.input), limits).await;
         let verdict = match run.verdict {
             ExecVerdict::CompileError => Verdict::Ce,
@@ -510,7 +535,8 @@ pub async fn api_run_samples(
     Ok(Json(RunSamplesResponse {
         compile_error: None,
         results,
-    }))
+    })
+    .into_response())
 }
 
 #[utoipa::path(get, path = "/challenge/submissions/{submission_id}", responses((status = OK, body = SubmissionView), (status = 401, body = ApiError)))]

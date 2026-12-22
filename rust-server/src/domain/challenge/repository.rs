@@ -235,8 +235,15 @@ pub async fn create_submission(
     conn: &mut AsyncPgConnection,
     new_submission: &NewSubmission,
 ) -> Result<Submission, ApiError> {
+    use diesel::dsl::sql;
+    use diesel::sql_types::{Nullable, Timestamptz};
+
+    // Heartbeats only use the database clock, which every server shares.
     diesel::insert_into(challenge_submissions::table)
-        .values(new_submission)
+        .values((
+            new_submission,
+            challenge_submissions::heartbeat_at.eq(sql::<Nullable<Timestamptz>>("now()")),
+        ))
         .get_result::<Submission>(conn)
         .await
         .map_err(ApiError::from)
@@ -263,6 +270,41 @@ pub async fn set_submission_running(
         .await
         .map(|_| ())
         .map_err(ApiError::from)
+}
+
+pub async fn renew_heartbeats(conn: &mut AsyncPgConnection, ids: &[Uuid]) -> Result<(), ApiError> {
+    use diesel::dsl::sql;
+    use diesel::sql_types::{Nullable, Timestamptz};
+
+    if ids.is_empty() {
+        return Ok(());
+    }
+    diesel::update(challenge_submissions::table.filter(challenge_submissions::id.eq_any(ids)))
+        .set(challenge_submissions::heartbeat_at.eq(sql::<Nullable<Timestamptz>>("now()")))
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(ApiError::from)
+}
+
+/// Two minutes are four missed heartbeats. Submissions without any come from a
+/// version that did not write them and may still be running during a deploy, so
+/// they get an hour from creation.
+pub async fn close_abandoned_submissions(
+    conn: &mut AsyncPgConnection,
+    message: &str,
+) -> Result<usize, ApiError> {
+    diesel::sql_query(
+        "UPDATE challenge_submissions \
+         SET status = 'error', error_message = $1, judged_at = now() \
+         WHERE status IN ('queued', 'running') \
+           AND (heartbeat_at < now() - interval '2 minutes' \
+                OR (heartbeat_at IS NULL AND created_at < now() - interval '1 hour'))",
+    )
+    .bind::<diesel::sql_types::Text, _>(message)
+    .execute(conn)
+    .await
+    .map_err(ApiError::from)
 }
 
 pub async fn finalize_submission(
