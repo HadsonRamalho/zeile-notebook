@@ -136,8 +136,8 @@ test("TSX no modo Sandpack abre a página de prévia", async ({
   await openNotebook(component);
   const block = blockOf(page, component);
 
-  await block.getByRole("combobox").first().click();
-  await page.getByRole("option", { name: "Sandpack" }).click();
+  await block.getByRole("button", { name: "Modo Nativo" }).click();
+  await page.getByRole("option", { name: "Modo Sandpack" }).click();
 
   await expect(block.locator('iframe[src*=".codesandbox.io"]')).toBeAttached();
 });
