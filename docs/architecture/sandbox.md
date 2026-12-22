@@ -127,7 +127,7 @@ o `sandbox.md` mais a fundo revisita este ponto primeiro.
 
 O código Python pode usar a rede (`js.fetch`, `WebSocket`, `micropip`). As requisições saem com
 `Origin: null` e sem os cookies da sessão, mesmo com `credentials: "include"`. Isso depende do
-`SameSite=Lax` gravado em `lib/api/session.ts`, porque nem todo navegador o assume. O que sobra: ele alcança
+`SameSite=Lax` gravado em `lib/api/token-cookies.ts`, porque nem todo navegador o assume. O que sobra: ele alcança
 qualquer servidor que o navegador de quem executa alcança, e pode enviar para fora o que o próprio
 caderno contém. Bloquear isso quebraria a leitura de dados externos.
 

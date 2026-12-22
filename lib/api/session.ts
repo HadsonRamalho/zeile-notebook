@@ -1,47 +1,50 @@
-import { deleteCookie, getCookie, setCookie } from "cookies-next";
-import type { components } from "@/lib/api/generated/openapi-types";
+import {
+  acceptCloudSession,
+  endCookieSession,
+  isSignedInByCookie,
+  renewCookieSession,
+} from "@/lib/api/cloud-session";
+import { COOKIE_MODE } from "@/lib/api/site-api";
+import {
+  clearTokens,
+  type Session,
+  storedAccessToken,
+  storedRefreshToken,
+  storeSession,
+} from "@/lib/api/token-cookies";
 import {
   type AccountType,
   getActiveAccount,
-  REFRESH_COOKIE_MAX_AGE,
-  refreshCookieName,
   resolve,
-  tokenCookieName,
 } from "@/lib/runtime/router";
 
-export type Session = components["schemas"]["SessionResponse"];
+export { type Session, storedRefreshToken, storeSession };
 
-/// Margin to renew before expiry: the access token cookie expires a bit
-/// before the token itself, so the client never gets to send an expired token.
-const MARGIN_SECS = 30;
+/** Stands for the token a renewal yields when the page never gets to see it. */
+const HIDDEN_TOKEN = "cookie";
 
-export function storeSession(
-  session: Session,
-  account: AccountType = getActiveAccount(),
-) {
-  const maxAge = Math.max(session.expiresInSecs - MARGIN_SECS, 60);
+function inCookies(account: AccountType): boolean {
+  return resolve("auth", account).session === "cookies";
+}
 
-  // Not every browser assumes `lax`. Without it, code running in a sandboxed
-  // frame could make requests that carry these cookies.
-  setCookie(tokenCookieName(account), session.accessToken, {
-    maxAge,
-    sameSite: "lax",
-  });
-  setCookie(refreshCookieName(account), session.refreshToken, {
-    maxAge: REFRESH_COOKIE_MAX_AGE,
-    sameSite: "lax",
-  });
+/** Headers for the requests that start a session. */
+export function sessionHeaders(account: AccountType): Record<string, string> {
+  return inCookies(account) ? { ...COOKIE_MODE } : {};
+}
+
+export function acceptSession(session: Session, account: AccountType) {
+  if (account === "cloud" && inCookies(account)) acceptCloudSession(session);
+  else storeSession(session, account);
+}
+
+export async function hasSession(account: AccountType): Promise<boolean> {
+  if (inCookies(account)) return isSignedInByCookie();
+
+  return Boolean(storedAccessToken(account) ?? (await renewSession(account)));
 }
 
 export function clearSession(account: AccountType = getActiveAccount()) {
-  deleteCookie(tokenCookieName(account));
-  deleteCookie(refreshCookieName(account));
-}
-
-export function storedRefreshToken(
-  account: AccountType = getActiveAccount(),
-): string | undefined {
-  return getCookie(refreshCookieName(account)) as string | undefined;
+  clearTokens(account);
 }
 
 // One renewal at a time. Without this, a burst of expired requests would
@@ -60,6 +63,11 @@ export function renewSession(
 }
 
 async function performRenewal(account: AccountType): Promise<string | null> {
+  if (inCookies(account)) {
+    const renewed = isSignedInByCookie() && (await renewCookieSession());
+    return renewed ? HIDDEN_TOKEN : null;
+  }
+
   const refreshToken = storedRefreshToken(account);
 
   if (!refreshToken) {
@@ -94,6 +102,11 @@ async function performRenewal(account: AccountType): Promise<string | null> {
 export async function endSessionOnServer(
   account: AccountType = getActiveAccount(),
 ) {
+  if (inCookies(account)) {
+    await endCookieSession();
+    return;
+  }
+
   const refreshToken = storedRefreshToken(account);
 
   if (!refreshToken) {

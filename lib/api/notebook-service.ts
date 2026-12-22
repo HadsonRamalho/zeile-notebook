@@ -24,6 +24,13 @@ export async function getPublicNotebookBySlug(slug: string) {
   return publicApi.get<PublicNotebookDoc>(`/notebook/public/${slug}`);
 }
 
+/** Single use and short-lived: ask for one right before connecting. */
+export async function fetchSocketTicket(notebookId: string) {
+  return api.post<Schemas["WsTicketResponse"]>(
+    `/notebook/${notebookId}/ws-ticket`,
+  );
+}
+
 export type CreateNotebookPayload = Schemas["CreateNotebookRequest"];
 
 export async function createNotebook(payload: CreateNotebookPayload) {

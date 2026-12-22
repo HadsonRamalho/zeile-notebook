@@ -4,10 +4,17 @@ import type {
   SerwistGlobalConfig,
   SerwistPlugin,
 } from "serwist";
-import { NetworkFirst, Serwist, StaleWhileRevalidate } from "serwist";
+import {
+  NetworkFirst,
+  NetworkOnly,
+  Serwist,
+  StaleWhileRevalidate,
+} from "serwist";
+import { postToSite, SITE_API, withSessionLock } from "@/lib/api/site-api";
 import {
   BACKGROUND_SYNC_TAG,
   getQueuedRequests,
+  purgeOldEntries,
   removeQueuedRequest,
 } from "@/lib/background-sync-queue";
 
@@ -19,13 +26,30 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope;
 
+async function signedInUser(): Promise<string | null> {
+  const me = () => fetch(`${SITE_API}/user/me`, { cache: "no-store" });
+
+  let response = await me();
+  if (response.status === 401) {
+    const renewed = await withSessionLock(() => postToSite("/user/refresh"));
+    if (renewed.ok) response = await me();
+  }
+
+  return response.ok ? (await response.json()).id : null;
+}
+
 async function retryQueuedRequests() {
   const queued = await getQueuedRequests();
+  if (queued.length === 0) return;
+
+  const userId = await signedInUser().catch(() => null);
+
   for (const req of queued) {
+    if (req.userId !== userId) continue;
     try {
       const response = await fetch(req.url, {
         method: req.method,
-        headers: req.headers,
+        headers: { "Content-Type": "application/json" },
         body: req.body ?? null,
       });
       if (response.ok) await removeQueuedRequest(req.id);
@@ -42,6 +66,28 @@ async function retryQueuedRequests() {
     syncEvent.waitUntil(retryQueuedRequests());
   }
 });
+
+(self as unknown as EventTarget).addEventListener(
+  "activate",
+  (event: Event) => {
+    (event as unknown as { waitUntil: (p: Promise<void>) => void }).waitUntil(
+      Promise.all([purgeOldEntries(), forgetLoginLinks()]).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  },
+);
+
+/** Login used to return with the tokens in the address, and pages are cached by it. */
+async function forgetLoginLinks() {
+  const cache = await caches.open("navigations");
+  for (const request of await cache.keys()) {
+    if (new URL(request.url).pathname.endsWith("/auth-callback")) {
+      await cache.delete(request);
+    }
+  }
+}
 
 interface PushPayload {
   title?: string;
@@ -131,6 +177,17 @@ const serwist = new Serwist({
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [
+    {
+      // What belongs to one session, or carries a login code, is never cached.
+      matcher({ url, sameOrigin }) {
+        return (
+          sameOrigin &&
+          (url.pathname.startsWith(`${SITE_API}/`) ||
+            url.pathname.endsWith("/auth-callback"))
+        );
+      },
+      handler: new NetworkOnly(),
+    },
     {
       matcher({ request }) {
         return request.mode === "navigate";

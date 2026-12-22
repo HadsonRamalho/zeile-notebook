@@ -101,6 +101,7 @@
       "github_data_error": "Error validating data sent by GitHub. Try again.",
       "github_emails_not_found": "We couldn't find any emails linked to your GitHub. Try again or sign up using another method.",
       "generic_github_error": "We couldn't communicate with GitHub. Try again.",
+      "auth_failed": "Could not complete the login. Start again.",
       "google_response_failed": "Failed to reach Google. Please try again.",
       "google_response_error": "Failed to validate Google's response. Please try again.",
       "google_data_error": "Failed to validate the data sent by Google. Please try again.",
@@ -828,6 +829,7 @@
     "module_not_found": "Failure related to another module. Try compiling other blocks first :))",
     "run_error": "Error running code.",
     "network_error": "Error: Could not communicate with the server.",
+    "server_timeout": "The server took too long to respond. The first build takes longer: try again.",
     "error_prefix": "Error: {error}"
   },
   "run_button": {

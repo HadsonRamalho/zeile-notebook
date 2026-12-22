@@ -1,6 +1,5 @@
 "use client";
 
-import { getCookie } from "cookies-next";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import type React from "react";
@@ -12,20 +11,32 @@ import {
   useState,
 } from "react";
 import { createResultApi } from "@/lib/api/base";
+import {
+  adoptTokens,
+  exchangeLoginCode,
+  isSignedInByCookie,
+  sessionReady,
+  usesCookieSession,
+} from "@/lib/api/cloud-session";
 import { handleApiError } from "@/lib/api/handle-api-error";
 import {
+  acceptSession,
   clearSession,
   endSessionOnServer,
-  renewSession,
+  hasSession,
   type Session,
-  storeSession,
+  sessionHeaders,
 } from "@/lib/api/session";
 import { deleteAccount } from "@/lib/api/user-service";
+import { forgetQueueOwner, rememberQueueOwner } from "@/lib/background-sync";
+import {
+  clearQueuedRequests,
+  purgeOldEntries,
+} from "@/lib/background-sync-queue";
 import {
   type AccountType,
   getActiveAccount,
   setActiveAccount,
-  tokenCookieName,
 } from "@/lib/runtime/router";
 import type { LoginUser, RegisterUser, User } from "@/types/user-types";
 
@@ -37,6 +48,7 @@ interface AuthContextType {
   user: User | null;
   account: AccountType;
   githubSignIn: (token: string, refreshToken?: string) => void;
+  finishOAuthLogin: (code: string) => Promise<boolean>;
   isLoading: boolean;
   isAuthenticated: boolean;
   signIn: (data: LoginUser, account?: AccountType) => Promise<void>;
@@ -58,28 +70,33 @@ export function AuthProvider({
   const [isLoading, setIsLoading] = useState(true);
   const router = useRouter();
 
+  const enter = useCallback((profile: User) => {
+    rememberQueueOwner(profile.id);
+    setUser(profile);
+  }, []);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: hidratação de sessão deve rodar só uma vez, na montagem
   useEffect(() => {
     async function loadUserFromSession() {
       const current = getActiveAccount();
       setAccount(current);
-      let token = getCookie(tokenCookieName(current));
+      purgeOldEntries().catch(() => {});
+      await sessionReady();
 
-      if (!token) {
-        token = (await renewSession(current)) ?? undefined;
-      }
-
-      if (!token) {
+      if (!(await hasSession(current))) {
         setIsLoading(false);
         return;
       }
 
       try {
         const profile = (await authApi.get<User>("/user/me")).unwrap();
-        setUser(profile);
+        enter(profile);
       } catch (err) {
         handleApiError({ err, t });
-        signOut();
+        // A session in cookies that is still valid outlives a failed request.
+        const survives =
+          current === "cloud" && usesCookieSession() && isSignedInByCookie();
+        if (!survives) signOut();
       } finally {
         setIsLoading(false);
       }
@@ -93,22 +110,37 @@ export function AuthProvider({
       setActiveAccount("cloud");
       setAccount("cloud");
 
-      storeSession(
-        {
-          accessToken: token,
-          refreshToken: refreshToken ?? "",
-          expiresInSecs: 15 * 60,
-        },
-        "cloud",
-      );
+      await adoptTokens({
+        accessToken: token,
+        refreshToken: refreshToken ?? "",
+        expiresInSecs: 15 * 60,
+      });
 
       const profile = (await authApi.get<User>("/user/me")).unwrap();
 
-      setUser(profile);
+      enter(profile);
       router.push("/notebook");
       router.refresh();
     },
-    [router],
+    [router, enter],
+  );
+
+  const finishOAuthLogin = useCallback(
+    async (code: string) => {
+      setActiveAccount("cloud");
+      setAccount("cloud");
+
+      if (!(await exchangeLoginCode(code))) return false;
+
+      const profile = await authApi.get<User>("/user/me");
+      if (profile.isErr()) return false;
+
+      enter(profile.data);
+      router.replace("/notebook");
+      router.refresh();
+      return true;
+    },
+    [router, enter],
   );
 
   const signIn = useCallback(
@@ -116,19 +148,22 @@ export function AuthProvider({
       setActiveAccount(target);
       setAccount(target);
 
+      await sessionReady();
       const session = (
-        await authApi.post<Session>("/user/login", data)
+        await authApi.post<Session>("/user/login", data, {
+          headers: sessionHeaders(target),
+        })
       ).unwrap();
 
-      storeSession(session, target);
+      acceptSession(session, target);
 
       const profile = (await authApi.get<User>("/user/me")).unwrap();
 
-      setUser(profile);
+      enter(profile);
       router.push("/notebook");
       router.refresh();
     },
-    [account, router],
+    [account, router, enter],
   );
 
   const register = useCallback(
@@ -136,27 +171,32 @@ export function AuthProvider({
       setActiveAccount(target);
       setAccount(target);
 
+      await sessionReady();
       const session = (
-        await authApi.post<Session>("/user/register", {
-          ...data,
-          primaryProvider: "Email",
-        })
+        await authApi.post<Session>(
+          "/user/register",
+          { ...data, primaryProvider: "Email" },
+          { headers: sessionHeaders(target) },
+        )
       ).unwrap();
 
-      storeSession(session, target);
+      acceptSession(session, target);
 
       const profile = (await authApi.get<User>("/user/me")).unwrap();
 
-      setUser(profile);
+      enter(profile);
       router.push("/notebook");
       router.refresh();
     },
-    [account, router],
+    [account, router, enter],
   );
 
   const deleteProfile = useCallback(async () => {
     (await deleteAccount()).unwrap();
 
+    await endSessionOnServer(account);
+    forgetQueueOwner();
+    await clearQueuedRequests().catch(() => {});
     clearSession(account);
     setUser(null);
     router.push("/");
@@ -166,6 +206,7 @@ export function AuthProvider({
     // Revoke on the server before forgetting locally: without this the refresh
     // token would stay valid for thirty days for anyone holding a copy of it.
     await endSessionOnServer(account);
+    forgetQueueOwner();
 
     clearSession(account);
     setUser(null);
@@ -176,6 +217,7 @@ export function AuthProvider({
       value={{
         deleteProfile,
         githubSignIn,
+        finishOAuthLogin,
         user,
         account,
         isLoading,

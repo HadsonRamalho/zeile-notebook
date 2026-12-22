@@ -5,6 +5,8 @@ import type {
   UpdateUser,
 } from "@/types/user-types";
 import { createResultApi } from "./base";
+import { sessionReady } from "./cloud-session";
+import { sessionHeaders } from "./session";
 
 const api = createResultApi("user");
 
@@ -21,9 +23,18 @@ export async function getAuthMethods() {
 }
 
 export async function startProviderLink(provider: OAuthProviderSlug) {
+  await sessionReady();
   return api.post<{ url: string }>(`/user/link/${provider}`, undefined, {
     credentials: "include",
+    headers: sessionHeaders("cloud"),
   });
+}
+
+export async function confirmProviderLink(
+  provider: OAuthProviderSlug,
+  code: string,
+) {
+  return api.post<void>(`/user/link/${provider}/confirm`, { code });
 }
 
 export async function unlinkProvider(provider: OAuthProviderSlug) {

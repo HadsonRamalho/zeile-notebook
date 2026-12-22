@@ -83,6 +83,16 @@ lugar dos tokens. `POST /api/user/oauth/exchange` troca o código pela sessão, 
 
 Tíquetes e códigos ficam na memória do processo. Reiniciar o servidor os descarta, e o cliente pede outros.
 
+**No site.** `lib/api/cloud-session.ts` decide o esquema uma vez por página, antes da primeira chamada:
+
+- `/backend/*` é repassado à API pelo `vercel.json`, que acrescenta o segredo do IP a partir do ambiente;
+- se `/backend/auth/providers` não anuncia `cookieSession`, a página continua guardando os tokens;
+- os tokens antigos só são apagados depois que o servidor os troca por cookies e o navegador os aceita;
+- a renovação é uma por vez entre abas (`navigator.locks`). Só uma recusa do servidor encerra a sessão;
+- o `localStorage` guarda se há sessão e de quem ela é, nunca uma credencial;
+- a fila offline guarda a alteração sem cabeçalhos e só a reenvia para a mesma pessoa. Rotas de `/user`
+  não entram nela, e o esquema de tokens não usa a fila.
+
 **Esquema anterior.** `Authorization: Bearer`, tokens no corpo e tokens na URL do OAuth continuam
 aceitos. O prazo para o site deixar de usá-los é de 30 dias depois da publicação dos cookies. O
 aplicativo desktop continua com `Bearer`: ele serve a página por `http` em `127.0.0.1`, onde nem toda
@@ -105,6 +115,9 @@ nova, não "sempre foi proibido".
 
 ## Mudou X ⇒ verifique Y
 
+- Chamada nova à API no site ⇒ passe por `createResultApi`. Uma URL montada à mão com
+  `NEXT_PUBLIC_API` não leva a sessão.
+- `/backend` muda de nome ⇒ mude junto `vercel.json`, `next.config.mjs`, `middleware.ts` e `lib/api/site-api.ts`.
 - Rota nova que inicia, renova ou encerra sessão ⇒ entra em `SESSION_ROUTES`
   (`controllers/session_cookies.rs`), para um cookie vencido não bloquear um login novo.
 - Rota nova que aceita payload grande (upload, import) ⇒ body limit dedicado nessa rota

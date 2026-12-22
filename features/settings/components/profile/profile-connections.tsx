@@ -4,7 +4,7 @@ import { Link2, Link2Off } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { GithubIcon } from "@/components/icons/github-icon";
 import { GoogleIcon } from "@/components/icons/google-icon";
@@ -20,6 +20,7 @@ import {
 import { getAuthProviders } from "@/lib/api/auth-service";
 import { ApiClientError } from "@/lib/api/base";
 import {
+  confirmProviderLink,
   getAuthMethods,
   startProviderLink,
   unlinkProvider,
@@ -61,6 +62,35 @@ export function ProfileConnections() {
   useEffect(() => {
     carregar();
   }, [carregar]);
+
+  const codeInUse = useRef<string | null>(null);
+
+  // Linking ends here, so only the browser that started it can finish it.
+  useEffect(() => {
+    const code = searchParams.get("link_code");
+    const provider = searchParams.get("provider") as OAuthProviderSlug | null;
+    if (!code || !provider || codeInUse.current === code) return;
+
+    codeInUse.current = code;
+    window.history.replaceState(null, "", window.location.pathname);
+
+    confirmProviderLink(provider, code).then((result) => {
+      if (result.isOk()) {
+        toast.success(
+          t("linked_success", { provider: NOMES[provider] ?? provider }),
+        );
+        carregar();
+        return;
+      }
+
+      const alreadyLinked =
+        result.error instanceof ApiClientError &&
+        result.error.code === "UNIQUE_VIOLATION";
+      toast.error(
+        t(alreadyLinked ? "errors.already_linked" : "errors.link_failed"),
+      );
+    });
+  }, [searchParams, t, carregar]);
 
   useEffect(() => {
     const vinculado = searchParams.get("linked");
