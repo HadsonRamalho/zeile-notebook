@@ -4,14 +4,14 @@ use tower::ServiceExt;
 use crate::controllers::shutdown::{TOKEN_HEADER, TOKEN_VAR};
 use crate::routes::test_support::{post_from, router_and_state};
 
-const TOKEN: &str = "3f6b1e2c-0000-4000-8000-abcdefabcdef";
+pub(super) const TOKEN: &str = "3f6b1e2c-0000-4000-8000-abcdefabcdef";
 
-static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct SessionToken(Option<String>);
+pub(super) struct SessionToken(Option<String>);
 
 impl SessionToken {
-    fn set(value: Option<&str>) -> Self {
+    pub(super) fn set(value: Option<&str>) -> Self {
         let previous = std::env::var(TOKEN_VAR).ok();
         unsafe {
             match value {
