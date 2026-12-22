@@ -26,6 +26,8 @@ use utoipa_axum::router::OpenApiRouter;
 pub mod admin;
 pub mod auth;
 pub mod challenge;
+#[cfg(test)]
+mod desktop_shell_test;
 pub mod docs;
 #[cfg(test)]
 mod health_test;
@@ -116,6 +118,10 @@ pub async fn build_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/internal/shutdown",
             post(crate::controllers::shutdown::request_shutdown),
+        )
+        .route(
+            "/internal/identity",
+            get(crate::controllers::shell_identity::identity),
         )
         .nest("/api", app.into())
         .nest("/api", run_rust_routes().await.into())

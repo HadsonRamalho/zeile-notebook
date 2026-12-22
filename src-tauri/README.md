@@ -7,8 +7,10 @@ Fase 3 do `ZEILE_DESKTOP.md`.
 
 - No `setup` (`src/lib.rs`), o app sobe o backend local (`DATABASE_TLS=off`, `PORT=3099` —
   loopback sem TLS, ver Fase 1) e, **em release**, o servidor Next standalone via Node
-  (`PORT=3000`). Espera a porta 3000 responder (até 30s) e só então cria a janela
-  apontando para `http://localhost:3000`. Ambos os processos são mortos no `ExitRequested`.
+  (`PORT=3000`). Confirma que quem responde nas duas portas são os processos que ele iniciou
+  (até 30s cada, ver `docs/architecture/desktop.md`) e só então cria a janela apontando para
+  `http://127.0.0.1:3000`; se outro programa ocupa uma das portas, mostra um aviso no lugar.
+  No `ExitRequested` pede o encerramento ao backend, espera até 10s e mata o que restar.
 - Em **dev** o servidor Next vem do `beforeDevCommand` (`pnpm dev`); o `lib.rs` só sobe o
   backend (path via `ZEILE_BACKEND_BIN`, default `../rust-server/target/debug/rust-server`).
 - Em **release** os binários e o payload do frontend são recursos empacotados
