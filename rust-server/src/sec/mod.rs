@@ -321,7 +321,10 @@ pub fn verify_cpp_preprocessed(new_lines: &str) -> Result<(), String> {
 pub fn extract_include_lines(code: &str) -> Vec<&str> {
     code.lines()
         .map(str::trim)
-        .filter(|line| line.starts_with("#include"))
+        .filter(|line| {
+            line.strip_prefix('#')
+                .is_some_and(|directive| directive.trim_start().starts_with("include"))
+        })
         .collect()
 }
 
