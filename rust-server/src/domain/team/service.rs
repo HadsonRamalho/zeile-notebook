@@ -44,6 +44,20 @@ pub async fn get_team_member(
     }
 }
 
+pub async fn require_team_role(
+    conn: &mut AsyncPgConnection,
+    role_id: Uuid,
+    team_id: Uuid,
+) -> Result<(), ApiError> {
+    if crate::domain::grants::role_belongs_to_team(conn, role_id, team_id).await {
+        Ok(())
+    } else {
+        Err(ApiError::Request(
+            "O cargo não pertence a este time".to_string(),
+        ))
+    }
+}
+
 impl RolePermissions {
     pub fn all() -> Self {
         Self {
