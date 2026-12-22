@@ -97,23 +97,21 @@ test("documento Typst pesado é interrompido e o próximo aparece", async ({
   const document = typst("document", "primeiro");
   const other = typst("other", "outro");
   await openNotebook(document, other);
-  await expect(blockOf(page, document).locator(".typst-preview")).toHaveText(
+  await expect(blockOf(page, document).locator(".typst-page")).toHaveText(
     "primeiro",
   );
-  await expect(blockOf(page, other).locator(".typst-preview")).toHaveText(
-    "outro",
-  );
+  await expect(blockOf(page, other).locator(".typst-page")).toHaveText("outro");
 
   await writeBlock(page, document, HEAVY_DOCUMENT);
   await expect(status(page, document)).toHaveText("Compilando o documento…");
   await page.clock.fastForward(61_000);
   await expect(status(page, document)).toContainText("passou de 60 segundos");
-  await expect(blockOf(page, document).locator(".typst-preview")).toHaveText(
+  await expect(blockOf(page, document).locator(".typst-page")).toHaveText(
     "primeiro",
   );
 
   await writeBlock(page, other, "ainda funciona");
-  await expect(blockOf(page, other).locator(".typst-preview")).toHaveText(
+  await expect(blockOf(page, other).locator(".typst-page")).toHaveText(
     "ainda funciona",
   );
 });
@@ -132,7 +130,7 @@ test("botão de parar interrompe o documento Typst", async ({
   await expect(button(page, document, "Executar")).toBeEnabled();
 
   await writeBlock(page, document, "leve");
-  await expect(blockOf(page, document).locator(".typst-preview")).toHaveText(
+  await expect(blockOf(page, document).locator(".typst-page")).toHaveText(
     "leve",
   );
   await expect(status(page, document)).toHaveText("");
@@ -147,7 +145,7 @@ test("só o documento Typst mais novo aparece", async ({
   await page.clock.install();
   const document = typst("document", "primeiro");
   await openNotebook(document);
-  const preview = blockOf(page, document).locator(".typst-preview");
+  const preview = blockOf(page, document).locator(".typst-page");
   await expect(preview).toHaveText("primeiro");
 
   await writeBlock(page, document, HEAVY_DOCUMENT);

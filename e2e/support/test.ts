@@ -65,6 +65,8 @@ export async function writeBlock(page: Page, block: Block, content: string) {
   await editor.click();
   await expect(editor).toBeFocused();
   await page.keyboard.press("ControlOrMeta+A");
+  // In Firefox, text inserted over several selected lines replaces only a part.
+  await page.keyboard.press("Delete");
   await page.keyboard.insertText(content);
   await expect(editor).toHaveText(content);
 }
