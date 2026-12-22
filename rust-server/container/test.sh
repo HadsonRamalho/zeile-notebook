@@ -110,7 +110,8 @@ fi
 
 echo "== the preflight stops a deploy that would not work"
 stops "root" "must not run as root" --user 0 --security-opt "$seccomp" --security-opt "$profile" --security-opt "$paths"
-docker run --rm --user 0 --volume "$scratch:/app/files" "$ZEILE_TEST_IMAGE" chown root:root /app/files
+docker run --rm --user 0 --volume "$scratch:/app/files" "$ZEILE_TEST_IMAGE" \
+  sh -c 'touch files/existing && chown -R root:root files'
 stops "files owned by root" "files is not writable" --volume "$scratch:/app/files" \
   --security-opt "$seccomp" --security-opt "$profile" --security-opt "$paths"
 
