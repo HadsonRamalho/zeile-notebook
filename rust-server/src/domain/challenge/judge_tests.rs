@@ -141,10 +141,7 @@ fn saving_accepts_specs_within_the_limits() {
 }
 
 async fn state_with_database() -> Option<Arc<AppState>> {
-    let Ok(url) = std::env::var("TEST_MIGRATION_DATABASE_URL") else {
-        eprintln!("TEST_MIGRATION_DATABASE_URL missing; test skipped");
-        return None;
-    };
+    let url = crate::test_toolchain::database_url()?;
     crate::db_migrations::ensure_test_database_migrated(&url);
     let pool = Pool::builder(AsyncDieselConnectionManager::<AsyncPgConnection>::new(url))
         .max_size(2)
@@ -235,6 +232,64 @@ async fn judging_too_many_stored_cases_ends_with_a_clear_error() {
     assert_eq!(stored.status, SubmissionStatus::Error);
     let message = stored.error_message.expect("message");
     assert!(message.contains("500 casos de teste"), "{message}");
+}
+
+#[tokio::test]
+async fn judging_the_widest_range_never_leaves_the_submission_pending() {
+    let Some(state) = state_with_database().await else {
+        return;
+    };
+    let spec = json!({"num_cases": 1, "lines": [{"min": i64::MIN, "max": i64::MAX}]});
+    let (challenge, submission) = stored_submission(&state, "property", spec).await;
+
+    tokio::spawn(judge_submission(state.clone(), submission))
+        .await
+        .ok();
+
+    let stored = finished(&state, challenge, submission).await;
+    assert!(
+        !matches!(
+            stored.status,
+            SubmissionStatus::Queued | SubmissionStatus::Running
+        ),
+        "{:?}",
+        stored.status
+    );
+}
+
+#[tokio::test]
+async fn the_api_refuses_a_case_above_the_limit() {
+    let Some(owner) = crate::routes::test_support::Owner::create().await else {
+        return;
+    };
+    let state = state_with_database().await.expect("test database");
+    let (challenge, submission) = stored_submission(&state, "io", json!({})).await;
+    execute(
+        &state,
+        format!(
+            "UPDATE challenges SET notebook_id = '{}' WHERE id = '{challenge}'",
+            owner.notebook_id
+        ),
+    )
+    .await;
+    execute(
+        &state,
+        format!(
+            "INSERT INTO challenge_test_cases (id, challenge_id, input) \
+             SELECT gen_random_uuid(), '{challenge}', '1' FROM generate_series(1, 499)"
+        ),
+    )
+    .await;
+
+    let path = format!("/api/challenge/{challenge}/test-cases");
+    let case = json!({"input": "2 3", "expected": "5"});
+    let (accepted, body) = owner.request("POST", &path, case.clone()).await;
+    assert_eq!(accepted, hyper::StatusCode::CREATED, "{body}");
+    let (refused, body) = owner.request("POST", &path, case).await;
+    finished(&state, challenge, submission).await;
+
+    assert_eq!(refused, hyper::StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("500 casos de teste"), "{body}");
 }
 
 mod result_storage {
