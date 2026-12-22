@@ -132,6 +132,44 @@ async fn zig_blocks_run_and_report_each_outcome() {
     behaves_like_a_language(ZIG).await;
 }
 
+/// The code a new block starts with must run as it is.
+async fn initial_code_runs(key: &str, language: Language, stdout: &str) {
+    if !test_toolchain::ready(language.tools) {
+        return;
+    }
+    let Some(owner) = Owner::create().await else {
+        return;
+    };
+
+    let initial_code: Value =
+        serde_json::from_str(include_str!("../../../contracts/initial-code.json")).expect("json");
+    let code = initial_code[key].as_str().expect("initial code");
+    let body = run(&owner, language.route, code).await;
+
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["stdout"], stdout, "{body}");
+}
+
+#[tokio::test]
+async fn the_initial_rust_code_runs() {
+    initial_code_runs("rust", RUST, "Olá mundo!\n").await;
+}
+
+#[tokio::test]
+async fn the_initial_go_code_runs() {
+    initial_code_runs("go", GO, "Hello, Go!\n").await;
+}
+
+#[tokio::test]
+async fn the_initial_cpp_code_runs() {
+    initial_code_runs("cpp", CPP, "Olá!\n").await;
+}
+
+#[tokio::test]
+async fn the_initial_zig_code_runs() {
+    initial_code_runs("zig", ZIG, "Hello, Zig!\n").await;
+}
+
 #[tokio::test]
 async fn a_saved_rust_module_is_available_to_the_next_block() {
     if !test_toolchain::ready(test_toolchain::RUST) {
