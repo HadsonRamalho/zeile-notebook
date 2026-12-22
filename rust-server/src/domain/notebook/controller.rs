@@ -159,22 +159,20 @@ pub async fn api_save_notebook_content(
     State(state): State<Arc<AppState>>,
     Path(notebook_id): Path<Uuid>,
     OptionalAuthUser(user_id): OptionalAuthUser,
-    DbConn(mut conn): DbConn,
     Json(payload): Json<SyncNotebookRequest>,
 ) -> Result<StatusCode, ApiError> {
     service::validate_content(&payload)?;
 
-    let notebook = repository::find_notebook_by_id(&mut conn, &notebook_id).await?;
-    if notebook.is_public != payload.is_public {
-        crate::controllers::permissions::require(
-            &state.pool,
-            user_id,
-            notebook_id,
-            "notebook.manage_privacy",
-            &crate::controllers::permissions::TargetCtx::default(),
-        )
-        .await?;
-    }
+    let may_change_visibility =
+        crate::controllers::permissions::capabilities(&state.pool, user_id, notebook_id)
+            .await?
+            .can(
+                "notebook.manage_privacy",
+                &crate::controllers::permissions::TargetCtx::default(),
+            );
+    let conn = &mut get_conn(&state.pool)
+        .await
+        .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
     let blocks_to_insert: Vec<NewBlock> = payload
         .blocks
@@ -197,11 +195,11 @@ pub async fn api_save_notebook_content(
         .collect();
 
     match repository::sync_notebook_content(
-        &mut conn,
+        conn,
         notebook_id,
         payload.title,
         blocks_to_insert,
-        payload.is_public,
+        may_change_visibility.then_some(payload.is_public),
     )
     .await
     {
