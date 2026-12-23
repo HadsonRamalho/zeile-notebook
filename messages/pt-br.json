@@ -101,6 +101,7 @@
       "github_data_error": "Erro ao validar dados enviados pelo GitHub. Tente novamente.",
       "github_emails_not_found": "Não encontramos seus e-mails vinculados ao GitHub. Tente novamente ou cadastre-se por outro meio.",
       "generic_github_error": "Não conseguimos nos comunicar com o GitHub. Tente novamente.",
+      "auth_failed": "Não foi possível concluir o login. Comece de novo.",
       "google_response_failed": "Falha ao se comunicar com o Google. Tente novamente.",
       "google_response_error": "Erro ao validar resposta do Google. Tente novamente.",
       "google_data_error": "Erro ao validar dados enviados pelo Google. Tente novamente.",
@@ -828,6 +829,7 @@
     "module_not_found": "Falha relacionada a outro módulo. Tente compilar outros blocos primeiro :))",
     "run_error": "Erro na execução.",
     "network_error": "Erro: Não foi possível se comunicar com o servidor.",
+    "server_timeout": "O servidor demorou demais para responder. A primeira compilação leva mais tempo: tente de novo.",
     "error_prefix": "Erro: {error}"
   },
   "run_button": {

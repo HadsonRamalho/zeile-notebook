@@ -15,6 +15,8 @@ tabela; os `.env.example` são o template a copiar.
 | `NEXT_PUBLIC_API_JSON_PATH` | pública | se `MODE=JSON` | caminho do JSON OpenAPI local |
 | `NEXT_PUBLIC_RUST_NOTEBOOK_API` | pública | sim | backend para operações de notebook e execução de código |
 | `NEXT_PUBLIC_WS_URL` | pública | sim | WebSocket para sync Automerge e presence. Protocolo é normalizado no código (http/https/ws/wss aceitos na env); em produção a página é HTTPS, então o backend precisa aceitar `wss://` |
+| `ZEILE_API_ORIGIN` | pública | não | origem da API, sem `/api` no fim (ex.: `https://api.exemplo.com`). Com ela, o site repassa `/backend/*` à API e a sessão fica em cookies que a página não lê; sem ela, a página guarda os tokens ([security.md](security.md)). Fora da Vercel é lida no build |
+| `ZEILE_PROXY_SECRET` | **secreta** | não | o mesmo valor do backend; o `vercel.json` o acrescenta às chamadas repassadas. Só na Vercel, nunca com `NEXT_PUBLIC_` |
 | `GITHUB_TOKEN` | **secreta** | não | PAT do GitHub, zero escopo necessário (só lê contagem de estrelas). Server-only — nunca prefixar com `NEXT_PUBLIC_` |
 
 ## Backend (`rust-server/.env.example`)

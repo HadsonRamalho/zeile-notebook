@@ -58,7 +58,7 @@ export function VideoShowcase() {
             <div className="h-3 w-3 rounded-full bg-green-500/80" />
           </div>
           <div className="mx-auto flex h-6 items-center rounded bg-background px-4 text-xs font-medium text-muted-foreground shadow-sm">
-            zeile.app/demo
+            zeile-notebook.vercel.app
           </div>
         </div>
 

@@ -32,6 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/auth-context";
 import { getAuthProviders } from "@/lib/api/auth-service";
+import { sessionReady } from "@/lib/api/cloud-session";
 import { handleApiError } from "@/lib/api/handle-api-error";
 import {
   type AccountType,
@@ -71,9 +72,11 @@ export function LoginForm({
     );
   }, []);
 
-  const handleOAuthLogin = (provider: OAuthProviderSlug) => {
-    const redirectUrl = `${resolve("auth", accountType).baseUrl}/user/login/${provider}`;
-    window.location.href = redirectUrl;
+  const handleOAuthLogin = async (provider: OAuthProviderSlug) => {
+    await sessionReady();
+    const target = resolve("auth", accountType);
+    const mode = target.session === "cookies" ? "?session=cookie" : "";
+    window.location.href = `${target.baseUrl}/user/login/${provider}${mode}`;
   };
 
   const handleAuthError = useCallback(
