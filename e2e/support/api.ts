@@ -21,7 +21,7 @@ export interface ApiReply {
   body?: unknown;
 }
 
-type Handler = (request: Request) => ApiReply;
+type Handler = (request: Request) => ApiReply | Promise<ApiReply>;
 
 /**
  * Stand-in for the server's HTTP API. Every route has an answer: the ones the
@@ -29,7 +29,10 @@ type Handler = (request: Request) => ApiReply;
  */
 export class Api {
   readonly requests: Request[] = [];
+  /** Answers before any handler, unless it returns null. */
+  guard: ((path: string) => Promise<ApiReply | null>) | null = null;
   private readonly handlers = new Map<string, Handler>();
+  private readonly patterns: [string, RegExp, Handler][] = [];
 
   constructor() {
     this.on("GET", "/user/me", () => ({ body: USER }));
@@ -55,6 +58,10 @@ export class Api {
     this.handlers.set(`${method} ${path}`, handler);
   }
 
+  onAny(method: string, path: RegExp, handler: Handler) {
+    this.patterns.push([method, path, handler]);
+  }
+
   requestsTo(method: string, path: string): Request[] {
     return this.requests.filter(
       (request) => request.method() === method && pathOf(request) === path,
@@ -62,18 +69,33 @@ export class Api {
   }
 
   async install(context: BrowserContext, appOrigin: string) {
-    await context.route(`${appOrigin}/api/**`, (route, request) =>
-      this.handle(route, request),
+    await this.installAt(context, `${appOrigin}/api/**`);
+  }
+
+  async installAt(context: BrowserContext, url: string) {
+    await context.route(url, (route, request) => this.handle(route, request));
+  }
+
+  private handlerFor(method: string, path: string): Handler | undefined {
+    return (
+      this.handlers.get(`${method} ${path}`) ??
+      this.patterns.find(
+        ([itsMethod, pattern]) => itsMethod === method && pattern.test(path),
+      )?.[2]
     );
   }
 
   private async handle(route: Route, request: Request) {
     this.requests.push(request);
 
-    const handler = this.handlers.get(`${request.method()} ${pathOf(request)}`);
-    const { status = 200, body } = handler?.(request) ?? {
-      body: request.method() === "GET" ? [] : null,
-    };
+    const method = request.method();
+    const path = pathOf(request);
+    const isSession = method === "POST" && path.startsWith("/user/");
+    const refusal = isSession ? null : await this.guard?.(path);
+    const { status = 200, body } = refusal ??
+      (await this.handlerFor(method, path)?.(request)) ?? {
+        body: method === "GET" ? [] : null,
+      };
 
     await route.fulfill({
       status,
@@ -84,5 +106,5 @@ export class Api {
 }
 
 function pathOf(request: Request): string {
-  return new URL(request.url()).pathname.replace(/^\/api/, "");
+  return new URL(request.url()).pathname.replace(/^\/(api|backend)/, "");
 }

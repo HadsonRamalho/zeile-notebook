@@ -19,6 +19,9 @@ export class LiveNotebook {
   /** One entry per open page. */
   private readonly peers = new Map<WebSocketRoute, Automerge.SyncState>();
 
+  /** How many times a page connected. */
+  connections = 0;
+
   constructor(blocks: Block[]) {
     this.doc = Automerge.from<NotebookDoc>({ title: NOTEBOOK_TITLE, blocks });
   }
@@ -34,6 +37,12 @@ export class LiveNotebook {
   /** How many changes the open pages made to the notebook. */
   get writes(): number {
     return Automerge.getAllChanges(this.doc).length - 1;
+  }
+
+  async disconnect() {
+    const sockets = [...this.peers.keys()];
+    this.peers.clear();
+    await Promise.all(sockets.map((socket) => socket.close()));
   }
 
   private sendPending(socket: WebSocketRoute, state: Automerge.SyncState) {
@@ -64,6 +73,7 @@ export class LiveNotebook {
     await context.routeWebSocket(
       `**/api/notebook/ws/combined/${this.id}`,
       (socket) => {
+        this.connections += 1;
         this.peers.set(socket, Automerge.initSyncState());
         socket.onClose(() => this.peers.delete(socket));
 

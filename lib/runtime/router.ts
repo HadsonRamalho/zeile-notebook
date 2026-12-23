@@ -1,4 +1,5 @@
 import { getCookie, setCookie } from "cookies-next";
+import { SITE_API } from "@/lib/api/site-api";
 
 export const CAPABILITIES = [
   "auth",
@@ -26,15 +27,20 @@ export type Capability = (typeof CAPABILITIES)[number];
 export type TargetKind = "remote" | "local";
 export type AccountType = "cloud" | "local";
 
+/** `cookies`: the browser sends the session by itself and `token` is empty. */
+export type SessionMode = "bearer" | "cookies";
+
 export interface Target {
   kind: TargetKind;
   baseUrl: string;
   wsHost: string;
   wsSecure: boolean;
   token: string;
+  session: SessionMode;
 }
 
-const REMOTE_BASE_URL =
+/** The API at its own address, whatever way the session is kept. */
+export const REMOTE_BASE_URL =
   process.env.NEXT_PUBLIC_API || "http://localhost:3099/api";
 
 function parseWsEndpoint(raw: string | undefined): {
@@ -68,6 +74,14 @@ function remoteWsHost(): string {
 function remoteWsSecure(): boolean {
   if (pageIsSecure()) return true;
   return REMOTE_WS.secure ?? false;
+}
+
+// Settled once per page by lib/api/cloud-session.ts. The desktop app stays on
+// `bearer`: it is served over plain http, where not every webview keeps these cookies.
+let cloudSession: SessionMode = "bearer";
+
+export function setCloudSessionMode(mode: SessionMode) {
+  cloudSession = mode;
 }
 
 const ACCOUNT_COOKIE = "zeile_account";
@@ -168,14 +182,16 @@ export function resolve(
       wsHost: LOCAL_WS_HOST,
       wsSecure: false,
       token: tokenFor("local"),
+      session: "bearer",
     };
   }
 
   return {
     kind: "remote",
-    baseUrl: REMOTE_BASE_URL,
+    baseUrl: cloudSession === "cookies" ? SITE_API : REMOTE_BASE_URL,
     wsHost: remoteWsHost(),
     wsSecure: remoteWsSecure(),
-    token: tokenFor("remote"),
+    token: cloudSession === "cookies" ? "" : tokenFor("remote"),
+    session: cloudSession,
   };
 }

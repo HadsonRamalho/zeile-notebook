@@ -1,28 +1,39 @@
 import {
   addQueuedRequest,
   BACKGROUND_SYNC_TAG,
+  canBeQueued,
 } from "@/lib/background-sync-queue";
 import { isDesktopRuntime } from "@/lib/runtime/router";
+import { readStorage, removeStorage, writeStorage } from "@/lib/safe-storage";
 
+const USER_KEY = "zeile_session_user";
+
+export function rememberQueueOwner(userId: string) {
+  writeStorage(USER_KEY, userId);
+}
+
+/** What is still queued waits for the same person to come back. */
+export function forgetQueueOwner() {
+  removeStorage(USER_KEY);
+}
+
+/**
+ * Keeps a change that failed for lack of network. Without cookies the new
+ * attempt could not be authenticated, unless the token were stored with it.
+ */
 export async function queueRequest(
   url: string,
   init: RequestInit,
 ): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (init.headers) {
-    for (const [key, value] of Object.entries(
-      init.headers as Record<string, string>,
-    )) {
-      headers[key] = value;
-    }
-  }
+  const userId = readStorage(USER_KEY);
+  if (!userId || !canBeQueued(url)) return;
 
   await addQueuedRequest({
     id: crypto.randomUUID(),
     url,
     method: init.method ?? "GET",
-    headers,
     body: typeof init.body === "string" ? init.body : null,
+    userId,
   });
 
   if (typeof window === "undefined" || isDesktopRuntime()) return;

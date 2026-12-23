@@ -90,7 +90,8 @@ O que `e2e/support/` oferece:
 | `test.ts` | `test` e `expect` com tudo ligado. `openNotebook(...blocos)` abre a página do caderno já autenticada. |
 | `api.ts` | API HTTP simulada. `api.on("POST", "/run/go", ...)` define a resposta; `api.requestsTo(...)` mostra o que o app enviou. |
 | `live-notebook.ts` | O outro lado do WebSocket, com o protocolo real do Automerge. `notebook.block(id)` traz o que o usuário editou. |
-| `session.ts` | Único lugar que sabe como o navegador guarda a sessão. |
+| `session.ts` | Sessão que a página guarda (desktop, conta local, servidor sem cookies de sessão). |
+| `cookie-session.ts` | Servidor que guarda a sessão em cookies `HttpOnly`, em `/backend`. Sem ele, `/backend` responde 404. |
 | `network.ts` | Regra de rede (abaixo). |
 | `cdn.ts` | Cópias locais do que o app busca em CDN. |
 | `csp.ts` | O que a política de conteúdo teria barrado (abaixo). |
@@ -122,4 +123,4 @@ Service workers ficam desligados, porque as requisições deles não passariam p
 - URL de CDN muda em um bloco ⇒ atualize `e2e/support/cdn.ts`.
 - Versão do Pyodide ou do compilador do Typst muda ⇒ mude junto o pacote no `package.json`, os hashes no
   código e a URL em `e2e/support/cdn.ts`. `isolation-guard.test.ts` acusa o que ficar para trás.
-- Formato da sessão muda ⇒ atualize `e2e/support/session.ts`.
+- Formato da sessão muda ⇒ atualize `e2e/support/session.ts` e `e2e/support/cookie-session.ts`.
