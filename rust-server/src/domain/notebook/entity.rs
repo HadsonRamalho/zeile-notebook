@@ -40,6 +40,24 @@ pub enum Language {
     Cpp,
 }
 
+impl Language {
+    /// Name of the block type in the permission catalog, where TypeScript goes by `tsx`.
+    pub fn block_type(self) -> &'static str {
+        match self {
+            Language::Rust => "rust",
+            Language::Typescript => "tsx",
+            Language::Python => "python",
+            Language::Zig => "zig",
+            Language::Go => "go",
+            Language::Cpp => "cpp",
+        }
+    }
+
+    pub fn execute_permission(self) -> String {
+        format!("notebook.blocks.{}.execute", self.block_type())
+    }
+}
+
 impl std::fmt::Display for Language {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = match self {
@@ -142,5 +160,23 @@ mod tests {
             serde_json::to_string(&BlockType::Drawing).unwrap(),
             "\"drawing\""
         );
+    }
+
+    #[test]
+    fn every_language_has_an_execute_permission() {
+        for language in [
+            Language::Rust,
+            Language::Typescript,
+            Language::Python,
+            Language::Zig,
+            Language::Go,
+            Language::Cpp,
+        ] {
+            let key = language.execute_permission();
+            assert!(
+                crate::sec::catalog::catalog().contains(&key),
+                "{key} is not in the catalog"
+            );
+        }
     }
 }

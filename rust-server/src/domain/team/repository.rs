@@ -4,7 +4,7 @@ use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use uuid::Uuid;
 
-use crate::domain::grants::{grant_keys_by_role, replace_team_role_grants};
+use crate::domain::grants::{change_team_role_grants, grant_keys_by_role, seed_team_role_grants};
 use crate::models::error::ApiError;
 use crate::schema::{team_members, team_roles, teams};
 
@@ -82,7 +82,7 @@ pub async fn create_team_role(
         .await
         .map_err(ApiError::from)?;
 
-    replace_team_role_grants(conn, role.id, role.team_id, &permissions.grant_keys()).await?;
+    seed_team_role_grants(conn, role.id, role.team_id, &permissions.grant_keys()).await?;
 
     Ok(role)
 }
@@ -169,7 +169,21 @@ pub async fn update_team_role(
     let updated = data.apply(current);
 
     if updated != current {
-        replace_team_role_grants(conn, role.id, role.team_id, &updated.grant_keys()).await?;
+        let (before, after) = (current.grant_keys(), updated.grant_keys());
+        let missing_from = |keys: &[&'static str], other: &[&'static str]| -> Vec<&'static str> {
+            keys.iter()
+                .copied()
+                .filter(|key| !other.contains(key))
+                .collect()
+        };
+        change_team_role_grants(
+            conn,
+            role.id,
+            role.team_id,
+            &missing_from(&before, &after),
+            &missing_from(&after, &before),
+        )
+        .await?;
     }
 
     Ok(TeamRoleView::new(&role, updated))

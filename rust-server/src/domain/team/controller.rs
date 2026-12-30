@@ -15,7 +15,10 @@ use crate::{
         email::send_team_invitation_email, jwt::extract_claims_from_header,
         permissions::require_team_permission, utils::get_conn,
     },
-    domain::notebook::{NewNotebook, NotebookDto},
+    domain::{
+        grants::{GrantSubjectKind, is_self_subject},
+        notebook::{NewNotebook, NotebookDto},
+    },
     models::{error::ApiError, state::AppState},
 };
 
@@ -28,7 +31,7 @@ use super::entity::{
     NewTeam, NewTeamInvitation, NewTeamMember, NewTeamRole, Team, TeamRole, UpdateTeam,
 };
 use super::repository;
-use super::service::{email_matches, get_default_roles, get_team_member, require_team_role};
+use super::service::{self, email_matches, get_default_roles, get_team_member, require_team_role};
 
 #[utoipa::path(
     post,
@@ -203,10 +206,31 @@ pub async fn api_update_team_role(
         .await
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
 
-    require_team_permission(conn, user_id, team_id, "team.roles.edit_role_name").await?;
+    let changes_permissions = payload.changes_permissions();
+    if changes_permissions {
+        require_team_permission(conn, user_id, team_id, "team.roles.edit_role_permissions").await?;
+    }
+    if payload.name.is_some() || !changes_permissions {
+        require_team_permission(conn, user_id, team_id, "team.roles.edit_role_name").await?;
+    }
     require_team_role(conn, payload.id, team_id).await?;
 
-    match repository::update_team_role(conn, payload.id, &payload).await {
+    if changes_permissions
+        && is_self_subject(
+            conn,
+            team_id,
+            user_id,
+            GrantSubjectKind::Role,
+            Some(payload.id),
+        )
+        .await
+    {
+        return Err(ApiError::PermissionDenied(
+            "Você não pode gerenciar as suas próprias permissões".to_string(),
+        ));
+    }
+
+    match service::edit_team_role(conn, team_id, &payload).await {
         Ok(_) => {
             crate::controllers::permissions::broadcast_capability_change_for_team(
                 &state.pool,
