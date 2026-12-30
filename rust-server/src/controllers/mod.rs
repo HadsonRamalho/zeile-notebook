@@ -2,6 +2,7 @@ pub mod email;
 pub mod execution_capabilities;
 pub mod health;
 pub mod jwt;
+pub mod live_permissions;
 pub mod metrics;
 pub mod one_time;
 pub mod permissions;

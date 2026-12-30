@@ -138,7 +138,8 @@ pub async fn api_send_notebook_message(
         Some(&content),
         Some(&name),
         Some(user_id),
-    );
+    )
+    .await;
 
     {
         let state = state.clone();
@@ -237,7 +238,8 @@ pub async fn api_edit_notebook_message(
         None,
         None,
         None,
-    );
+    )
+    .await;
 
     Ok((StatusCode::OK, Json(updated)))
 }
@@ -329,7 +331,8 @@ pub async fn api_delete_notebook_message(
         None,
         None,
         None,
-    );
+    )
+    .await;
 
     Ok((StatusCode::OK, Json(deleted)))
 }

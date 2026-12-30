@@ -25,8 +25,9 @@ use automerge::sync::{Message as SyncMessage, State as SyncState, SyncDoc};
 use crate::{
     controllers::{
         jwt::{WS_TICKET_PROTOCOL, extract_claims_from_ws_headers, extract_ticket_from_ws},
+        live_permissions::LivePermissions,
         metrics::METRICS,
-        permissions::{CapabilitySet, TargetCtx, capabilities_cached},
+        permissions::capabilities_updated_signal,
         sync::{
             ActiveNotebook, INBOUND_SOFT_CAP, NotebookInner, PEER_CHANNEL_CAP,
             PRESENCE_CHANNEL_CAP, PeerHandle, PresenceMember, PresenceRoom, SyncRegistry,
@@ -174,6 +175,33 @@ pub async fn websocket_handler(
         .into_response()
 }
 
+/// 1008 is "policy violation": https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1
+fn revoked_close_frame() -> CloseFrame {
+    CloseFrame {
+        code: 1008,
+        reason: "access revoked".into(),
+    }
+}
+
+/// Members of the room who may read the chat now, except the session that is speaking.
+async fn chat_readers(room: &PresenceRoom, speaker: Option<Uuid>) -> Vec<Arc<PresenceMember>> {
+    // collected first: a dashmap ref cannot be held across the await
+    let members: Vec<Arc<PresenceMember>> = room
+        .subscribers
+        .iter()
+        .filter(|m| Some(*m.key()) != speaker)
+        .map(|m| m.value().clone())
+        .collect();
+
+    let mut readers = Vec::with_capacity(members.len());
+    for member in members {
+        if member.permissions.can("chat.view").await {
+            readers.push(member);
+        }
+    }
+    readers
+}
+
 fn shutdown_close_frame() -> CloseFrame {
     CloseFrame {
         code: 1001,
@@ -192,8 +220,9 @@ async fn handle_socket(
     // peer key per connection, not per user_id (two tabs of the same user used to collide)
     let session_id = Uuid::new_v4();
 
-    let permissions = match capabilities_cached(&pool, original_user_id, notebook_id).await {
-        Ok(caps) => caps,
+    let permissions = match LivePermissions::open(pool.clone(), original_user_id, notebook_id).await
+    {
+        Ok(live) => Arc::new(live),
         Err(_) => {
             METRICS.ws_sync_connection_errors_total.inc();
             socket.close().await.ok();
@@ -201,7 +230,7 @@ async fn handle_socket(
         }
     };
 
-    if !permissions.can("notebook.view", &TargetCtx::default()) {
+    if !permissions.can("notebook.view").await {
         tracing::warn!(
             "Access denied: read attempt on private notebook {}",
             notebook_id
@@ -257,11 +286,16 @@ async fn handle_socket(
     notebook.peers.insert(session_id, peer.clone());
 
     let shutdown_send = shutdown.clone();
+    let perm_for_send = permissions.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 packet = rx.recv() => match packet {
                     Some(packet) => {
+                        if !perm_for_send.can("notebook.view").await {
+                            sender.send(Message::Close(Some(revoked_close_frame()))).await.ok();
+                            break;
+                        }
                         if sender.send(Message::Binary(packet.into())).await.is_err() {
                             break;
                         }
@@ -337,7 +371,7 @@ async fn process_msg(
     sender_id: Uuid,
     data: Bytes,
     notebook: &Arc<ActiveNotebook>,
-    permission: &CapabilitySet,
+    permission: &LivePermissions,
 ) -> bool {
     // decode outside the doc lock
     let msg = match SyncMessage::decode(&data) {
@@ -345,7 +379,7 @@ async fn process_msg(
         Err(_) => return true,
     };
 
-    if !permission.can("notebook.edit", &TargetCtx::default()) && !msg.changes.is_empty() {
+    if !msg.changes.is_empty() && !permission.can("notebook.edit").await {
         tracing::warn!("User without permission tried to send changes. Disconnecting.");
         return false;
     }
@@ -530,16 +564,17 @@ async fn handle_presence_socket(
     original_user_id: Option<Uuid>,
     state: Arc<AppState>,
 ) {
-    let permissions = match capabilities_cached(&state.pool, original_user_id, notebook_id).await {
-        Ok(caps) => caps,
-        Err(_) => {
-            METRICS.ws_presence_connection_errors_total.inc();
-            socket.close().await.ok();
-            return;
-        }
-    };
+    let permissions =
+        match LivePermissions::open(state.pool.clone(), original_user_id, notebook_id).await {
+            Ok(live) => Arc::new(live),
+            Err(_) => {
+                METRICS.ws_presence_connection_errors_total.inc();
+                socket.close().await.ok();
+                return;
+            }
+        };
 
-    if !permissions.can("notebook.view", &TargetCtx::default()) {
+    if !permissions.can("notebook.view").await {
         METRICS.ws_presence_connection_errors_total.inc();
         socket.close().await.ok();
         return;
@@ -570,7 +605,7 @@ async fn handle_presence_socket(
         name: std::sync::Mutex::new(None),
         latest: std::sync::Mutex::new(None),
         changed: std::sync::atomic::AtomicBool::new(false),
-        can_view_chat: permissions.can("chat.view", &TargetCtx::default()),
+        permissions: permissions.clone(),
     });
 
     // insert under the same dashmap shard lock to avoid racing the empty-room removal
@@ -593,11 +628,17 @@ async fn handle_presence_socket(
     };
 
     let shutdown_send = state.shutdown.clone();
+    let perm_for_send = permissions.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 msg_text = rx.recv() => match msg_text {
                     Some(msg_text) => {
+                        if !perm_for_send.can("notebook.view").await {
+                            sender.send(Message::Text(capabilities_updated_signal().into())).await.ok();
+                            sender.send(Message::Close(Some(revoked_close_frame()))).await.ok();
+                            break;
+                        }
                         if sender.send(Message::Text(msg_text.into())).await.is_err() {
                             break;
                         }
@@ -637,7 +678,7 @@ async fn handle_presence_socket(
                 }
                 // chat: broadcasts immediately + mention push
                 Some("chat") => {
-                    if !perm_for_recv.can("chat.messages.send", &TargetCtx::default()) {
+                    if !perm_for_recv.can("chat.messages.send").await {
                         continue;
                     }
                     let sender_name = parsed
@@ -648,19 +689,13 @@ async fn handle_presence_socket(
                         .as_ref()
                         .and_then(|v| v.get("text"))
                         .and_then(|v| v.as_str());
-                    for m in room_for_recv.subscribers.iter() {
-                        if *m.key() == session_id {
-                            continue;
-                        }
-                        if !m.value().can_view_chat {
-                            continue;
-                        }
-                        m.value().tx.try_send(text.to_string()).ok();
+                    for m in chat_readers(&room_for_recv, Some(session_id)).await {
+                        m.tx.try_send(text.to_string()).ok();
 
                         if let (Some(sender_name), Some(chat_text)) = (sender_name, chat_text) {
-                            let mentioned_name = m.value().name.lock().unwrap().clone();
+                            let mentioned_name = m.name.lock().unwrap().clone();
                             if let (Some(mentioned_user_id), Some(mentioned_name)) =
-                                (m.value().user_id, mentioned_name)
+                                (m.user_id, mentioned_name)
                                 && mentions_name(chat_text, &mentioned_name)
                             {
                                 let state_for_push = state_for_recv.clone();
@@ -797,7 +832,7 @@ pub async fn restore_notebook_doc(state: &Arc<AppState>, notebook_id: Uuid, byte
 
 /// Broadcasts a chat event (JSON) to the notebook's presence room and fires a
 /// mention push. Used by the chat REST endpoints to propagate in real time.
-pub fn broadcast_chat_and_notify(
+pub async fn broadcast_chat_and_notify(
     state: &Arc<AppState>,
     notebook_id: Uuid,
     payload: String,
@@ -805,18 +840,19 @@ pub fn broadcast_chat_and_notify(
     sender_name: Option<&str>,
     sender_user_id: Option<Uuid>,
 ) {
-    let Some(room) = state.presence_registry.get(&notebook_id) else {
+    let room = state
+        .presence_registry
+        .get(&notebook_id)
+        .map(|room| room.clone());
+    let Some(room) = room else {
         return;
     };
-    for m in room.subscribers.iter() {
-        if !m.value().can_view_chat {
-            continue;
-        }
-        m.value().tx.try_send(payload.clone()).ok();
+    for m in chat_readers(&room, None).await {
+        m.tx.try_send(payload.clone()).ok();
 
         if let (Some(content), Some(sender_name)) = (content, sender_name) {
-            let mentioned_name = m.value().name.lock().unwrap().clone();
-            if let (Some(uid), Some(name)) = (m.value().user_id, mentioned_name) {
+            let mentioned_name = m.name.lock().unwrap().clone();
+            if let (Some(uid), Some(name)) = (m.user_id, mentioned_name) {
                 if Some(uid) == sender_user_id {
                     continue;
                 }
@@ -874,7 +910,7 @@ async fn handle_presence_text(
     member: &Arc<PresenceMember>,
     state: &Arc<AppState>,
     notebook_id: Uuid,
-    permission: &CapabilitySet,
+    permission: &LivePermissions,
 ) {
     let parsed: Option<serde_json::Value> = serde_json::from_str(&text).ok();
     let msg_type = parsed
@@ -893,7 +929,7 @@ async fn handle_presence_text(
             }
         }
         Some("chat") => {
-            if !permission.can("chat.messages.send", &TargetCtx::default()) {
+            if !permission.can("chat.messages.send").await {
                 return;
             }
             let sender_name = parsed
@@ -904,18 +940,12 @@ async fn handle_presence_text(
                 .as_ref()
                 .and_then(|v| v.get("text"))
                 .and_then(|v| v.as_str());
-            for m in room.subscribers.iter() {
-                if *m.key() == session_id {
-                    continue;
-                }
-                if !m.value().can_view_chat {
-                    continue;
-                }
-                m.value().tx.try_send(text.to_string()).ok();
+            for m in chat_readers(room, Some(session_id)).await {
+                m.tx.try_send(text.to_string()).ok();
                 if let (Some(sender_name), Some(chat_text)) = (sender_name, chat_text) {
-                    let mentioned_name = m.value().name.lock().unwrap().clone();
+                    let mentioned_name = m.name.lock().unwrap().clone();
                     if let (Some(mentioned_user_id), Some(mentioned_name)) =
-                        (m.value().user_id, mentioned_name)
+                        (m.user_id, mentioned_name)
                         && mentions_name(chat_text, &mentioned_name)
                     {
                         let state_for_push = state.clone();
@@ -965,15 +995,16 @@ async fn handle_combined_socket(
     let session_id = Uuid::new_v4();
 
     // a single permission check for sync + presence
-    let permissions = match capabilities_cached(&state.pool, original_user_id, notebook_id).await {
-        Ok(caps) => caps,
-        Err(_) => {
-            METRICS.ws_sync_connection_errors_total.inc();
-            socket.close().await.ok();
-            return;
-        }
-    };
-    if !permissions.can("notebook.view", &TargetCtx::default()) {
+    let permissions =
+        match LivePermissions::open(state.pool.clone(), original_user_id, notebook_id).await {
+            Ok(live) => Arc::new(live),
+            Err(_) => {
+                METRICS.ws_sync_connection_errors_total.inc();
+                socket.close().await.ok();
+                return;
+            }
+        };
+    if !permissions.can("notebook.view").await {
         METRICS.ws_sync_connection_errors_total.inc();
         socket.close().await.ok();
         return;
@@ -1033,7 +1064,7 @@ async fn handle_combined_socket(
         name: std::sync::Mutex::new(None),
         latest: std::sync::Mutex::new(None),
         changed: std::sync::atomic::AtomicBool::new(false),
-        can_view_chat: permissions.can("chat.view", &TargetCtx::default()),
+        permissions: permissions.clone(),
     });
     member
         .tx
@@ -1052,17 +1083,28 @@ async fn handle_combined_socket(
     );
 
     let shutdown_send = state.shutdown.clone();
+    let perm_for_send = permissions.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 b = bin_rx.recv() => match b {
                     Some(b) => {
+                        if !perm_for_send.can("notebook.view").await {
+                            sender.send(Message::Text(capabilities_updated_signal().into())).await.ok();
+                            sender.send(Message::Close(Some(revoked_close_frame()))).await.ok();
+                            break;
+                        }
                         if sender.send(Message::Binary(b.into())).await.is_err() { break; }
                     }
                     None => break,
                 },
                 t = txt_rx.recv() => match t {
                     Some(t) => {
+                        if !perm_for_send.can("notebook.view").await {
+                            sender.send(Message::Text(capabilities_updated_signal().into())).await.ok();
+                            sender.send(Message::Close(Some(revoked_close_frame()))).await.ok();
+                            break;
+                        }
                         if sender.send(Message::Text(t.into())).await.is_err() { break; }
                     }
                     None => break,
