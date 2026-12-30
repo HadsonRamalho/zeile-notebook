@@ -61,6 +61,17 @@ fn effective_keys(key: &str) -> HashSet<String> {
 }
 
 impl CapabilitySet {
+    #[cfg(test)]
+    pub fn legacy(grants: Vec<PermissionGrant>, ctx: NotebookCtx, user: Option<Uuid>) -> Self {
+        let mut caps = Self {
+            all: user.is_some() && ctx.owner_user_id == user,
+            grants,
+            ctx,
+        };
+        caps.all = caps.all || caps.evaluate("team.manage", &TargetCtx::default());
+        caps
+    }
+
     pub fn ctx(&self) -> &NotebookCtx {
         &self.ctx
     }
