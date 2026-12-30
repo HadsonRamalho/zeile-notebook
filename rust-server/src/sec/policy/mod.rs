@@ -3,5 +3,6 @@
 //! only translates them.
 
 pub mod catalog;
-#[cfg(test)]
 pub mod engine;
+#[cfg(test)]
+mod legacy;
