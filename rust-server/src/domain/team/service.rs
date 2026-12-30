@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 
-use diesel_async::AsyncPgConnection;
+use diesel_async::scoped_futures::ScopedFutureExt;
+use diesel_async::{AsyncConnection, AsyncPgConnection};
 use uuid::Uuid;
 
+use crate::controllers::permissions::ensure_team_not_locked;
 use crate::models::error::ApiError;
 
-use super::dto::{RolePermissions, UpdateTeamRole};
+use super::dto::{RolePermissions, TeamRoleView, UpdateTeamRole};
 use super::entity::{NewTeamRole, TeamMember, TeamRole};
 use super::repository;
 
@@ -132,7 +134,42 @@ impl RolePermissions {
     }
 }
 
+/// Edits a role, or changes nothing when the edit would leave the team without someone
+/// able to manage it.
+pub async fn edit_team_role(
+    conn: &mut AsyncPgConnection,
+    team_id: Uuid,
+    data: &UpdateTeamRole,
+) -> Result<TeamRoleView, ApiError> {
+    conn.transaction::<_, ApiError, _>(|conn| {
+        async move {
+            let role = repository::update_team_role(conn, data.id, data).await?;
+            if data.changes_permissions() {
+                ensure_team_not_locked(conn, team_id, None).await?;
+            }
+            Ok(role)
+        }
+        .scope_boxed()
+    })
+    .await
+}
+
 impl UpdateTeamRole {
+    pub fn changes_permissions(&self) -> bool {
+        [
+            self.can_read,
+            self.can_write,
+            self.can_manage_privacy,
+            self.can_manage_clones,
+            self.can_invite_users,
+            self.can_remove_users,
+            self.can_manage_permissions,
+            self.can_manage_team,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+
     pub fn apply(&self, current: RolePermissions) -> RolePermissions {
         RolePermissions {
             can_read: self.can_read.unwrap_or(current.can_read),

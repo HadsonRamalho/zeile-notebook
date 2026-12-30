@@ -39,6 +39,7 @@ pub async fn delete_grant_in_team(
     .map_err(ApiError::from)
 }
 
+/// Keys each role is allowed on its whole team, which is what the role flags stand for.
 pub async fn grant_keys_by_role(
     conn: &mut AsyncPgConnection,
     role_ids: &[Uuid],
@@ -51,6 +52,7 @@ pub async fn grant_keys_by_role(
         .filter(permission_grants::subject_kind.eq(GrantSubjectKind::Role))
         .filter(permission_grants::subject_id.eq_any(role_ids))
         .filter(permission_grants::effect.eq(GrantEffect::Allow))
+        .filter(permission_grants::target_kind.eq(GrantTargetKind::Team))
         .select((
             permission_grants::subject_id,
             permission_grants::permission_key,
@@ -69,51 +71,34 @@ pub async fn grant_keys_by_role(
     Ok(out)
 }
 
-pub async fn replace_team_role_grants(
+/// Turns team-wide keys of a role off and on. Every other grant of the role stays: the ones
+/// on a notebook or block, and the denies of keys that are not being changed.
+pub async fn change_team_role_grants(
     conn: &mut AsyncPgConnection,
     role_id: Uuid,
     team_id: Uuid,
-    keys: &[&str],
+    removed: &[&str],
+    added: &[&str],
 ) -> Result<(), ApiError> {
-    let rows: Vec<NewPermissionGrant> = keys
-        .iter()
-        .map(|key| NewPermissionGrant {
-            subject_kind: GrantSubjectKind::Role,
-            subject_id: Some(role_id),
-            subject_principal: None,
-            scope_team_id: Some(team_id),
-            permission_key: key.to_string(),
-            target_kind: GrantTargetKind::Team,
-            target_id: None,
-            target_value: None,
-            effect: GrantEffect::Allow,
-        })
-        .collect();
-
-    conn.transaction::<_, diesel::result::Error, _>(|conn| {
+    conn.transaction::<_, ApiError, _>(|conn| {
         async move {
+            let changed: Vec<&str> = removed.iter().chain(added).copied().collect();
             diesel::delete(
                 permission_grants::table
                     .filter(permission_grants::subject_kind.eq(GrantSubjectKind::Role))
                     .filter(permission_grants::subject_id.eq(role_id))
-                    .filter(permission_grants::scope_team_id.eq(team_id)),
+                    .filter(permission_grants::scope_team_id.eq(team_id))
+                    .filter(permission_grants::target_kind.eq(GrantTargetKind::Team))
+                    .filter(permission_grants::permission_key.eq_any(changed)),
             )
             .execute(conn)
             .await?;
 
-            if !rows.is_empty() {
-                diesel::insert_into(permission_grants::table)
-                    .values(&rows)
-                    .execute(conn)
-                    .await?;
-            }
-
-            Ok(())
+            seed_team_role_grants(conn, role_id, team_id, added).await
         }
         .scope_boxed()
     })
     .await
-    .map_err(ApiError::from)
 }
 
 pub async fn seed_team_role_grants(

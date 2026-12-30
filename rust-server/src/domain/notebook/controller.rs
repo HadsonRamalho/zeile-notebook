@@ -9,7 +9,11 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::{
-    controllers::{jwt::extract_claims_from_header, utils::get_conn},
+    controllers::{
+        jwt::extract_claims_from_header,
+        permissions::{TargetCtx, broadcast_capability_change, capabilities},
+        utils::get_conn,
+    },
     extractors::{AuthUser, DbConn, OptionalAuthUser},
     models::{error::ApiError, state::AppState},
 };
@@ -121,12 +125,16 @@ pub async fn api_update_notebook_tags(
 
 #[utoipa::path(patch, path = "/notebook/{id}/visibility", request_body = UpdateNotebookVisibility, responses((status = OK), (status = 401, body = ApiError)))]
 pub async fn api_update_notebook_visibility(
+    State(state): State<Arc<AppState>>,
     Path(notebook_id): Path<Uuid>,
     DbConn(mut conn): DbConn,
     Json(payload): Json<UpdateNotebookVisibility>,
 ) -> Result<StatusCode, ApiError> {
     match repository::update_notebook_visibility(&mut conn, notebook_id, payload.is_visible).await {
-        Ok(_) => Ok(StatusCode::OK),
+        Ok(_) => {
+            broadcast_capability_change(&state.pool, &state.presence_registry, notebook_id).await;
+            Ok(StatusCode::OK)
+        }
         Err(e) => Err(ApiError::Database(e)),
     }
 }
@@ -163,13 +171,9 @@ pub async fn api_save_notebook_content(
 ) -> Result<StatusCode, ApiError> {
     service::validate_content(&payload)?;
 
-    let may_change_visibility =
-        crate::controllers::permissions::capabilities(&state.pool, user_id, notebook_id)
-            .await?
-            .can(
-                "notebook.manage_privacy",
-                &crate::controllers::permissions::TargetCtx::default(),
-            );
+    let caps = capabilities(&state.pool, user_id, notebook_id).await?;
+    let may_change_visibility = caps.can("notebook.manage_privacy", &TargetCtx::default());
+    let changes_visibility = may_change_visibility && caps.ctx().is_public != payload.is_public;
     let conn = &mut get_conn(&state.pool)
         .await
         .map_err(|e| ApiError::DatabaseConnection(e.1.0.to_string()))?;
@@ -203,7 +207,13 @@ pub async fn api_save_notebook_content(
     )
     .await
     {
-        Ok(_) => Ok(StatusCode::OK),
+        Ok(_) => {
+            if changes_visibility {
+                broadcast_capability_change(&state.pool, &state.presence_registry, notebook_id)
+                    .await;
+            }
+            Ok(StatusCode::OK)
+        }
         Err(e) => Err(ApiError::Database(e)),
     }
 }

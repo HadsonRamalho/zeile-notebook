@@ -68,7 +68,7 @@ pub struct PresenceMember {
     // latest state received; the flush task resends only the last one per tick (coalescing)
     pub latest: std::sync::Mutex<Option<serde_json::Value>>,
     pub changed: std::sync::atomic::AtomicBool,
-    pub can_view_chat: bool,
+    pub permissions: Arc<crate::controllers::live_permissions::LivePermissions>,
 }
 
 pub struct PresenceRoom {

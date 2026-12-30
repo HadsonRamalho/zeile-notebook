@@ -391,10 +391,10 @@ pub async fn api_submit(
         &state,
         &ch,
         Some(user_id),
-        &format!("notebook.blocks.{}.execute", payload.language),
+        &payload.language.execute_permission(),
         &TargetCtx {
             block_id: ch.block_id,
-            block_type: Some(payload.language.to_string()),
+            block_type: Some(payload.language.block_type().to_string()),
         },
     )
     .await?;
@@ -459,10 +459,10 @@ pub async fn api_run_samples(
         &state,
         &ch,
         Some(user_id),
-        &format!("notebook.blocks.{}.execute", payload.language),
+        &payload.language.execute_permission(),
         &TargetCtx {
             block_id: ch.block_id,
-            block_type: Some(payload.language.to_string()),
+            block_type: Some(payload.language.block_type().to_string()),
         },
     )
     .await?;

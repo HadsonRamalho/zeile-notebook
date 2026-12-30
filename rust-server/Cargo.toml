@@ -77,3 +77,4 @@ embedded-pg = ["dep:postgresql_embedded"]
 [dev-dependencies]
 http-body-util = "0.1.4"
 tower = { version = "0.5.3", features = ["util"] }
+tokio-tungstenite = "0.29"
