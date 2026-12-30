@@ -168,8 +168,11 @@ pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(Catalog::build)
 }
 
+/// Builds the catalogs on boot, so an invalid one stops the server from starting.
 pub fn init() {
-    let _ = catalog();
+    if let Err(errors) = crate::sec::policy::catalog::to_strig_catalog(catalog().all()) {
+        panic!("Permission catalog refused by the policy engine: {errors}");
+    }
 }
 
 #[cfg(test)]
