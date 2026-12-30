@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 pub mod ast;
 pub mod catalog;
+pub mod policy;
 
 pub fn verify_code(code: &str) -> Result<(), String> {
     let critical_tokens = [

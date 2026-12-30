@@ -5129,6 +5129,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_json",
  "sha2 0.11.0",
+ "strig",
  "syn 3.0.3",
  "thiserror 1.0.69",
  "tokio",
@@ -6018,6 +6019,17 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "strig"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98a147202fd4ff8cdcd9f905b70b2ed5983857cc6f85a96d773305ba4cf312cd"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+]
 
 [[package]]
 name = "string_cache"
