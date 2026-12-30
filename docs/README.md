@@ -29,6 +29,7 @@ Toda regra nasce com um nível:
 | [decisoes.md](decisoes.md) | Catálogo Q1–Q109, citável por número em review — a origem de tudo abaixo |
 | [plano-execucao.md](plano-execucao.md) | As etapas de entrega e o que ainda está aberto |
 | [permissions-design.md](permissions-design.md) | Design do modelo de permissões: catálogo, grants, motor de avaliação |
+| [plano-migracao-strig.md](plano-migracao-strig.md) | Plano para trocar o motor de permissões pelo Strig, em fases com teste primeiro |
 | [desktop-tauri.md](desktop-tauri.md) | O que a versão desktop (Tauri) muda no escopo de regra |
 | [decisions/](decisions/) | ADRs — Contexto / Alternativas / Decisão / Consequências / Status, para decisões com alternativas reais |
 | [architecture/comment-guide.md](architecture/comment-guide.md) | Quando comentar, em que idioma, como referenciar coisa externa |
