@@ -120,8 +120,8 @@ mod tests {
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
 
     use super::*;
-    use crate::controllers::permissions::CapabilitySet;
     use crate::sec::catalog::TargetKind;
+    use crate::sec::policy::legacy::LegacyEngine;
 
     const USER: Uuid = Uuid::from_u128(1);
     const ROLE: Uuid = Uuid::from_u128(2);
@@ -392,8 +392,12 @@ mod tests {
                         .map(|_| random_row(&mut rng, &permission.key, user))
                         .collect();
 
-                    let legacy = CapabilitySet::legacy(rows.clone(), ctx.clone(), user)
-                        .can(&permission.key, target);
+                    let legacy = LegacyEngine {
+                        grants: rows.clone(),
+                        ctx: ctx.clone(),
+                        user,
+                    }
+                    .can(&permission.key, target);
                     let strig = ask(user, &ctx, &rows, &permission.key, target);
 
                     assert_eq!(

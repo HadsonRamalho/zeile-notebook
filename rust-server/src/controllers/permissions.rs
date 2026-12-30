@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -24,6 +23,7 @@ use crate::models::state::AppState;
 use crate::schema::notebooks;
 use crate::schema::permission_grants;
 use crate::sec::catalog::catalog;
+use crate::sec::policy::engine::{self as policy, PUBLIC_BASELINE};
 
 #[derive(Debug, Clone)]
 pub struct NotebookCtx {
@@ -39,111 +39,36 @@ pub struct TargetCtx {
     pub block_type: Option<String>,
 }
 
+/// What one user may do on one notebook, or on one team, as the grants stood when it was read.
 #[derive(Debug, Clone)]
 pub struct CapabilitySet {
-    all: bool,
+    subject: strig::Subject,
     grants: Vec<PermissionGrant>,
+    policy: Vec<strig::Grant>,
     ctx: NotebookCtx,
 }
 
-fn effective_keys(key: &str) -> HashSet<String> {
-    let cat = catalog();
-    let mut out = HashSet::new();
-    let mut stack = vec![key.to_string()];
-    while let Some(k) = stack.pop() {
-        if out.insert(k.clone()) {
-            for parent in cat.implied_by(&k) {
-                stack.push(parent.clone());
-            }
-        }
-    }
-    out
-}
-
 impl CapabilitySet {
-    #[cfg(test)]
-    pub fn legacy(grants: Vec<PermissionGrant>, ctx: NotebookCtx, user: Option<Uuid>) -> Self {
-        let mut caps = Self {
-            all: user.is_some() && ctx.owner_user_id == user,
+    pub fn new(
+        user_id: Option<Uuid>,
+        role_id: Option<Uuid>,
+        grants: Vec<PermissionGrant>,
+        ctx: NotebookCtx,
+    ) -> Self {
+        Self {
+            subject: policy::subject(user_id, role_id),
+            policy: grants.iter().filter_map(policy::to_grant).collect(),
             grants,
             ctx,
-        };
-        caps.all = caps.all || caps.evaluate("team.manage", &TargetCtx::default());
-        caps
+        }
     }
 
     pub fn ctx(&self) -> &NotebookCtx {
         &self.ctx
     }
 
-    pub fn is_owner_or_admin(&self) -> bool {
-        self.all
-    }
-
     pub fn can(&self, key: &str, target: &TargetCtx) -> bool {
-        if self.all {
-            return true;
-        }
-        self.evaluate(key, target)
-    }
-
-    fn evaluate(&self, key: &str, target: &TargetCtx) -> bool {
-        let keys = effective_keys(key);
-
-        let mut best_level: i32 = -1;
-        let mut deny_at_best = false;
-        let mut allow_at_best = false;
-
-        for grant in &self.grants {
-            if !keys.contains(grant.permission_key.as_str()) {
-                continue;
-            }
-            let level = match self.target_level(grant, target) {
-                Some(level) => level as i32,
-                None => continue,
-            };
-            if level > best_level {
-                best_level = level;
-                deny_at_best = grant.effect == GrantEffect::Deny;
-                allow_at_best = grant.effect == GrantEffect::Allow;
-            } else if level == best_level {
-                match grant.effect {
-                    GrantEffect::Deny => deny_at_best = true,
-                    GrantEffect::Allow => allow_at_best = true,
-                }
-            }
-        }
-
-        if best_level < 0 {
-            return false;
-        }
-        if deny_at_best {
-            return false;
-        }
-        allow_at_best
-    }
-
-    fn target_level(&self, grant: &PermissionGrant, target: &TargetCtx) -> Option<u8> {
-        match grant.target_kind {
-            GrantTargetKind::Global => Some(0),
-            GrantTargetKind::Team => Some(1),
-            GrantTargetKind::Notebook => {
-                if grant.target_id == Some(self.ctx.notebook_id) {
-                    Some(2)
-                } else {
-                    None
-                }
-            }
-            GrantTargetKind::BlockType => match (&grant.target_value, &target.block_type) {
-                (Some(value), Some(kind)) if value == kind => Some(3),
-                _ => None,
-            },
-            GrantTargetKind::Block => match (grant.target_id, target.block_id) {
-                (Some(a), Some(b)) if a == b => Some(4),
-                _ => None,
-            },
-            GrantTargetKind::Chat => None,
-        }
+        policy::decide(&self.subject, &self.policy, &self.ctx, key, target)
     }
 }
 
@@ -152,16 +77,13 @@ pub async fn resolve_capabilities(
     ctx: NotebookCtx,
     user_id: Option<Uuid>,
 ) -> Result<CapabilitySet, ApiError> {
-    let owner = matches!(
-        (ctx.owner_user_id, user_id),
-        (Some(owner), Some(uid)) if owner == uid
-    );
-
     let mut grants: Vec<PermissionGrant> = Vec::new();
+    let mut role_id = None;
 
     if let (Some(team_id), Some(uid)) = (ctx.team_id, user_id)
         && let Ok((_, role)) = find_team_member_with_role(conn, team_id, uid).await
     {
+        role_id = Some(role.id);
         let team_grants = permission_grants::table
             .filter(permission_grants::scope_team_id.eq(team_id))
             .filter(
@@ -184,7 +106,7 @@ pub async fn resolve_capabilities(
             id: Uuid::nil(),
             subject_kind: GrantSubjectKind::Principal,
             subject_id: None,
-            subject_principal: Some("public_baseline".to_string()),
+            subject_principal: Some(PUBLIC_BASELINE.to_string()),
             scope_team_id: None,
             permission_key: "notebook.view".to_string(),
             target_kind: GrantTargetKind::Notebook,
@@ -210,17 +132,7 @@ pub async fn resolve_capabilities(
         grants.extend(principal_grants);
     }
 
-    let mut caps = CapabilitySet {
-        all: owner,
-        grants,
-        ctx,
-    };
-
-    if !caps.all && caps.evaluate("team.manage", &TargetCtx::default()) {
-        caps.all = true;
-    }
-
-    Ok(caps)
+    Ok(CapabilitySet::new(user_id, role_id, grants, ctx))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -242,7 +154,8 @@ pub struct CapabilitySnapshot {
 impl CapabilitySet {
     pub fn snapshot(&self) -> CapabilitySnapshot {
         CapabilitySnapshot {
-            all: self.all,
+            // The owner and whoever manages the team may do anything.
+            all: self.can("team.manage", &TargetCtx::default()),
             grants: self
                 .grants
                 .iter()
@@ -607,6 +520,13 @@ pub async fn api_get_notebook_capabilities(
 mod tests {
     use super::*;
 
+    const USER: Uuid = Uuid::from_u128(1);
+
+    fn owned(mut capabilities: CapabilitySet) -> CapabilitySet {
+        capabilities.ctx.owner_user_id = Some(USER);
+        capabilities
+    }
+
     fn ctx() -> NotebookCtx {
         NotebookCtx {
             notebook_id: Uuid::nil(),
@@ -641,11 +561,7 @@ mod tests {
     }
 
     fn caps(grants: Vec<PermissionGrant>) -> CapabilitySet {
-        CapabilitySet {
-            all: false,
-            grants,
-            ctx: ctx(),
-        }
+        CapabilitySet::new(Some(USER), Some(Uuid::nil()), grants, ctx())
     }
 
     #[test]
@@ -749,8 +665,7 @@ mod tests {
 
     #[test]
     fn owner_can_everything() {
-        let mut c = caps(vec![]);
-        c.all = true;
+        let c = owned(caps(vec![]));
         assert!(c.can("notebook.delete", &TargetCtx::default()));
     }
 
@@ -800,7 +715,9 @@ mod tests {
                 })
                 .collect();
             let mut capabilities = caps(grants);
-            capabilities.all = self.all;
+            if self.all {
+                capabilities = owned(capabilities);
+            }
             capabilities.ctx.notebook_id = self.target.notebook_id;
 
             capabilities.can(
