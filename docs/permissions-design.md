@@ -92,7 +92,7 @@ team.edit_name
 team.roles.edit_role_name
 team.roles.create_role
 team.roles.edit_role_permissions
-chat.messages.send               # bloqueável por chat específico via target
+chat.messages.send               # grant com alvo `chat` é aceito, mas ainda não tem efeito
 ```
 
 ### Geral vs granular (requisito 4)
@@ -156,7 +156,10 @@ Cada coluna vira uma linha de grant `target_kind='team'`, `effect='allow'`, por 
 
 ## 6. Motor de avaliação
 
-Função central, resolvida **por conexão** e recomputada em invalidação:
+Quem decide é o [Strig](https://docs.rs/strig/1.2.0), com a estratégia `MostSpecific`
+([ADR 0008](decisions/0008-strig-decides-permissions.md)). `sec/policy/` traduz o catálogo e os grants;
+nada fora dela conhece o Strig, exceto `CapabilitySet` e `validate_grant`. Sockets abertos perguntam de
+novo a cada mensagem privilegiada (`controllers/live_permissions.rs`).
 
 ```rust
 fn capabilities(user: Option<Uuid>, ctx: &NotebookCtx) -> CapabilitySet;

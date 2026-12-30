@@ -1,6 +1,7 @@
 # Plano: migrar o motor de permissões para o Strig
 
-Status: **proposto** (2026-12-30). Alvo: [`strig` 1.2.0](https://docs.rs/strig/1.2.0), a versão mais
+Status: **concluído** (2026-12-30), fases 0 a 5; ver a [ADR 0008](decisions/0008-strig-decides-permissions.md).
+Falta rodar em produção a consulta da fase 3 **antes** do deploy. Alvo: [`strig` 1.2.0](https://docs.rs/strig/1.2.0), a versão mais
 recente no crates.io nesta data.
 
 O plano troca **quem decide** (`CapabilitySet::evaluate`) pelo Strig. Continuam iguais: a tabela
@@ -223,6 +224,10 @@ aparecer, decida linha a linha antes de trocar.
   recusaria um estado intermediário válido.
 - As mensagens de `ApiError` continuam as do Zeile.
 
+**Como ficou:** a 4b não usa `Governance`. Tudo passa por `change_team_access`, que aplica a mudança na
+transação, confere o estado final com o Strig e desfaz se for recusada. É um caminho só para mudanças
+simples e em lote. `is_self_subject` continua no Zeile.
+
 ### Fase 5 — Limpeza
 
 - Remover o motor antigo e o teste diferencial. A tabela de decisões passa a ser o contrato.
@@ -230,10 +235,9 @@ aparecer, decida linha a linha antes de trocar.
 - Atualizar `permissions-design.md` (seção 6 e o caso `chat`) e `architecture/testing.md`, que ainda
   aponta `lib/permissions/engine.ts`; o arquivo está em `domain/permissions/`.
 
-## 5. Falhas atuais que a migração não corrige
+## 5. Falhas que já existiam
 
-Encontradas lendo o código, ainda sem teste que as reproduza. Cada uma pede PR próprio, começando pelo
-teste vermelho.
+Reproduzidas por teste e corrigidas antes da fase 0, em `routes/permission_test.rs`.
 
 | Prioridade | Falha | Primeiro teste |
 |---|---|---|

@@ -17,13 +17,12 @@ obrigado a ter suíte; se você escolher testar um, a suíte de caminho feliz so
 Os quatro primeiros módulos cobertos, por serem as duas áreas de maior consequência
 (autorização e integridade do documento do usuário):
 
-- `lib/permissions/engine.ts` — precedência de nível, `deny` vence `allow` no mesmo nível,
+- `domain/permissions/engine.ts` — precedência de nível, `deny` vence `allow` no mesmo nível,
   `implied_by` transitivo e circular, catálogo vazio, default deny.
-- `sec/catalog/` + `controllers/permissions.rs` — **teste de paridade cross-linguagem**: a
-  mesma regra de precedência está implementada duas vezes (TS e Rust) e nada além do teste
-  garante que concordem. O Rust serializa o catálogo em `contracts/permission-catalog.json`
-  (snapshot test, `UPDATE_PERMISSION_CATALOG_SNAPSHOT=1` regenera); a suíte TS consome o mesmo
-  arquivo repetindo os casos do Rust.
+- `sec/catalog/` + `sec/policy/` — **tabela de decisões única**: o Rust decide com o Strig e o
+  navegador com `engine.ts`. Os dois leem `contracts/permission-decisions.json`, escrita à mão, e o
+  catálogo em `contracts/permission-catalog.json` (snapshot test,
+  `UPDATE_PERMISSION_CATALOG_SNAPSHOT=1` regenera).
 - `models/notebook.rs` — lógica Automerge.
 - `lib/drawing-scene.ts` + `free-drawing/engine.ts` — inclusive a invariante de
   `drawing-scene.ts:50` ("só reescreve quando o conteúdo muda"), cuja quebra causa loop de eco.
@@ -115,8 +114,8 @@ Service workers ficam desligados, porque as requisições deles não passariam p
 - Módulo de domínio novo (frontend ou Rust) ⇒ pergunte se cabe numa das quatro áreas de maior
   consequência do repo (autorização, integridade de documento, execução de código, dado
   financeiro/pessoal) antes de decidir que a suíte pode esperar.
-- Regra de precedência de permissão muda em `engine.ts` **ou** em `permissions.rs` ⇒ os dois
-  precisam mudar juntos; o teste de paridade cross-linguagem acusa se um ficar atrás.
+- Regra de precedência de permissão muda em `engine.ts` **ou** em `sec/policy/` ⇒ comece pela linha
+  nova em `contracts/permission-decisions.json`; ela reprova o motor que ficar atrás.
 - Teste de migration novo ⇒ confirme que roda contra Postgres real no CI, não só compila.
 - Versão de compilador muda no `rust-server/Dockerfile` ⇒ atualize versão e checksum em
   `install_ci_toolchains.sh`.
