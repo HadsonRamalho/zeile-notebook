@@ -85,4 +85,5 @@ descartada, não só a opção óbvia.
 
 ## Status
 
-Aceita. Reflete o estado implementado; revisar se a fase 7 (confidencial) for priorizada.
+Aceita. O motor de avaliação foi substituído pelo Strig na
+[0008](0008-strig-decides-permissions.md); o resto reflete o estado implementado; revisar se a fase 7 (confidencial) for priorizada.

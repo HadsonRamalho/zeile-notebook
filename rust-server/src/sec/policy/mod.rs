@@ -4,5 +4,3 @@
 
 pub mod catalog;
 pub mod engine;
-#[cfg(test)]
-mod legacy;

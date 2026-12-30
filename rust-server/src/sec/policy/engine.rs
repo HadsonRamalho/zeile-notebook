@@ -117,11 +117,7 @@ pub fn decide(
 
 #[cfg(test)]
 mod tests {
-    use rand::{Rng, SeedableRng, rngs::StdRng, seq::SliceRandom};
-
     use super::*;
-    use crate::sec::catalog::TargetKind;
-    use crate::sec::policy::legacy::LegacyEngine;
 
     const USER: Uuid = Uuid::from_u128(1);
     const ROLE: Uuid = Uuid::from_u128(2);
@@ -294,127 +290,5 @@ mod tests {
                 "{grant:?}"
             );
         }
-    }
-
-    /// A grant of the asking user: mostly of a key that decides `key`, on any target.
-    fn random_row(rng: &mut StdRng, key: &str, user: Option<Uuid>) -> PermissionGrant {
-        let related: Vec<&String> = engine().catalog().effective(key).unwrap().iter().collect();
-        let key = if rng.gen_bool(0.8) {
-            related.choose(rng).unwrap().to_string()
-        } else {
-            catalog().all().choose(rng).unwrap().key.clone()
-        };
-
-        let targets = &catalog().get(&key).unwrap().targets;
-        let mut kinds = vec![GrantTargetKind::Global, GrantTargetKind::Team];
-        for (catalog_kind, kind) in [
-            (TargetKind::Notebook, GrantTargetKind::Notebook),
-            (TargetKind::Block, GrantTargetKind::Block),
-            (TargetKind::BlockType, GrantTargetKind::BlockType),
-            (TargetKind::Chat, GrantTargetKind::Chat),
-        ] {
-            if targets.contains(&catalog_kind) {
-                kinds.extend([kind, kind]);
-            }
-        }
-        let kind = *kinds.choose(rng).unwrap();
-        let with_target = rng.gen_bool(0.85);
-        let id = match kind {
-            GrantTargetKind::Notebook => *[NOTEBOOK_ID, OTHER].choose(rng).unwrap(),
-            GrantTargetKind::Block => *[BLOCK_ID, OTHER].choose(rng).unwrap(),
-            _ => OTHER,
-        };
-        let has_id = !matches!(
-            kind,
-            GrantTargetKind::Global | GrantTargetKind::Team | GrantTargetKind::BlockType
-        );
-        let value = (kind == GrantTargetKind::BlockType)
-            .then(|| *["rust", "go"].choose(rng).unwrap())
-            .filter(|_| with_target);
-        let effect = *[GrantEffect::Allow, GrantEffect::Deny].choose(rng).unwrap();
-
-        let mut grant = row(
-            &key,
-            effect,
-            kind,
-            (has_id && with_target).then_some(id),
-            value,
-        );
-        let principal = match user {
-            Some(_) => "authenticated",
-            None => "anonymous",
-        };
-        match (rng.gen_range(0..4), user) {
-            (0, _) | (_, None) => {
-                grant.subject_kind = GrantSubjectKind::Principal;
-                grant.subject_id = None;
-                grant.subject_principal = Some(
-                    [principal, PUBLIC_BASELINE]
-                        .choose(rng)
-                        .unwrap()
-                        .to_string(),
-                );
-            }
-            (1, Some(user)) => {
-                grant.subject_kind = GrantSubjectKind::User;
-                grant.subject_id = Some(user);
-            }
-            _ => {}
-        }
-        grant
-    }
-
-    #[test]
-    fn strig_agrees_with_the_legacy_engine() {
-        let mut rng = StdRng::seed_from_u64(42);
-        let block_type = |kind: &str| Some(kind.to_string());
-        let targets = [
-            TargetCtx::default(),
-            rust_block(),
-            TargetCtx {
-                block_id: None,
-                block_type: block_type("rust"),
-            },
-            TargetCtx {
-                block_id: Some(OTHER),
-                block_type: block_type("go"),
-            },
-        ];
-        let (mut decisions, mut allowed) = (0, 0);
-
-        for _ in 0..60 {
-            for permission in catalog().all() {
-                for target in &targets {
-                    let user = rng.gen_bool(0.85).then_some(USER);
-                    let owner = rng.gen_bool(0.05).then_some(USER);
-                    let ctx = ctx(owner);
-                    let rows: Vec<PermissionGrant> = (0..rng.gen_range(0..6))
-                        .map(|_| random_row(&mut rng, &permission.key, user))
-                        .collect();
-
-                    let legacy = LegacyEngine {
-                        grants: rows.clone(),
-                        ctx: ctx.clone(),
-                        user,
-                    }
-                    .can(&permission.key, target);
-                    let strig = ask(user, &ctx, &rows, &permission.key, target);
-
-                    assert_eq!(
-                        strig, legacy,
-                        "{} on {target:?} for {user:?} with {rows:#?}",
-                        permission.key
-                    );
-                    decisions += 1;
-                    allowed += usize::from(legacy);
-                }
-            }
-        }
-
-        // Guards the generator: random grants that never allow would prove nothing.
-        assert!(
-            allowed * 5 > decisions,
-            "only {allowed} of {decisions} allowed"
-        );
     }
 }
