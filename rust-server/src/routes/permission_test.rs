@@ -587,3 +587,116 @@ async fn the_capabilities_json_keeps_its_shape() {
         }] })
     );
 }
+
+/// Two admins, each with a role of their own.
+async fn two_admins<'a>(first: &'a Owner, second: &Owner) -> (Team<'a>, Uuid, Uuid) {
+    let team = first.team().await;
+    let second_role = team.join(second, &["team.manage"]).await;
+    let first_role = team.role(&["team.manage"]).await;
+    first
+        .sql(format!(
+            "UPDATE team_members SET role_id = '{first_role}' \
+             WHERE team_id = '{}' AND user_id = '{}'",
+            team.id, first.user_id
+        ))
+        .await;
+    (team, first_role, second_role)
+}
+
+#[tokio::test]
+async fn two_admins_demoting_each_other_at_once_leave_one() {
+    let Some((one, two)) = two_users().await else {
+        return;
+    };
+    for round in 0..8 {
+        let (team, role_one, role_two) = two_admins(&one, &two).await;
+        let reader = team.role(&["notebook.view"]).await;
+        let by_role = round % 2 == 0;
+        let (path, demote_two, demote_one) = if by_role {
+            (
+                format!("/api/team/{}/roles", team.id),
+                json!({ "id": role_two, "canManageTeam": false }),
+                json!({ "id": role_one, "canManageTeam": false }),
+            )
+        } else {
+            (
+                format!("/api/team/{}/members", team.id),
+                json!({ "userId": two.user_id, "roleId": reader }),
+                json!({ "userId": one.user_id, "roleId": reader }),
+            )
+        };
+
+        let (first, second) = tokio::join!(
+            one.request("PATCH", &path, demote_two),
+            two.request("PATCH", &path, demote_one),
+        );
+
+        assert!(
+            team.allowed(&one, "team.manage").await || team.allowed(&two, "team.manage").await,
+            "round {round}: {first:?} {second:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_change_writes_nothing() {
+    let Some((admin, member)) = two_users().await else {
+        return;
+    };
+    let team = admin.team().await;
+    let manager = team
+        .join(
+            &member,
+            &["team.roles.edit_role_permissions", "team.remove_users"],
+        )
+        .await;
+    let grants_path = format!("/api/team/{}/grants", team.id);
+    let (_, before) = admin.request("GET", &grants_path, Value::Null).await;
+    let admin_grant = before
+        .as_array()
+        .expect("grants")
+        .iter()
+        .find(|grant| grant["permissionKey"] == "team.manage")
+        .expect("admin grant")
+        .clone();
+    let members_path = format!("/api/team/{}/members", team.id);
+    let grant_id = admin_grant["id"].as_str().expect("id");
+
+    for (method, path, body) in [
+        ("DELETE", format!("{grants_path}/{grant_id}"), Value::Null),
+        (
+            "POST",
+            grants_path.clone(),
+            json!({
+                "subjectKind": "role",
+                "subjectId": admin_grant["subjectId"],
+                "permissionKey": "team.manage",
+                "targetKind": "team",
+                "effect": "deny",
+            }),
+        ),
+        (
+            "PATCH",
+            members_path.clone(),
+            json!({ "userId": admin.user_id, "roleId": manager }),
+        ),
+        ("DELETE", members_path, json!(admin.user_id)),
+    ] {
+        let (status, answer) = member.request(method, &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {answer}");
+    }
+
+    let by_id = |grants: &Value| {
+        let mut ids: Vec<String> = grants
+            .as_array()
+            .expect("grants")
+            .iter()
+            .map(|grant| grant["id"].to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let (_, after) = admin.request("GET", &grants_path, Value::Null).await;
+    assert_eq!(by_id(&after), by_id(&before));
+    assert!(team.allowed(&admin, "team.manage").await);
+}

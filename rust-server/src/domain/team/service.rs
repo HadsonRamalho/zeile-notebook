@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
+use diesel_async::AsyncPgConnection;
 use diesel_async::scoped_futures::ScopedFutureExt;
-use diesel_async::{AsyncConnection, AsyncPgConnection};
 use uuid::Uuid;
 
-use crate::controllers::permissions::ensure_team_not_locked;
 use crate::models::error::ApiError;
 
+use super::access::change_team_access;
 use super::dto::{RolePermissions, TeamRoleView, UpdateTeamRole};
 use super::entity::{NewTeamRole, TeamMember, TeamRole};
 use super::repository;
@@ -141,15 +141,12 @@ pub async fn edit_team_role(
     team_id: Uuid,
     data: &UpdateTeamRole,
 ) -> Result<TeamRoleView, ApiError> {
-    conn.transaction::<_, ApiError, _>(|conn| {
-        async move {
-            let role = repository::update_team_role(conn, data.id, data).await?;
-            if data.changes_permissions() {
-                ensure_team_not_locked(conn, team_id, None).await?;
-            }
-            Ok(role)
-        }
-        .scope_boxed()
+    if !data.changes_permissions() {
+        return repository::update_team_role(conn, data.id, data).await;
+    }
+
+    change_team_access(conn, team_id, |conn| {
+        repository::update_team_role(conn, data.id, data).scope_boxed()
     })
     .await
 }

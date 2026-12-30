@@ -5,7 +5,8 @@ use crate::controllers::permissions::{
     NotebookCtx, TargetCtx, caller_role_in_team, resolve_capabilities,
 };
 use crate::models::error::ApiError;
-use crate::sec::catalog::{TargetKind, catalog};
+use crate::sec::catalog::TargetKind;
+use crate::sec::policy::{catalog::kind_name, engine::engine};
 
 use super::dto::CreateGrantRequest;
 use super::entity::{GrantSubjectKind, GrantTargetKind};
@@ -22,18 +23,19 @@ fn to_catalog_target(kind: GrantTargetKind) -> TargetKind {
 }
 
 pub fn validate_grant(req: &CreateGrantRequest) -> Result<(), ApiError> {
-    let permission = catalog().get(&req.permission_key).ok_or_else(|| {
-        ApiError::Request(format!("Permissão desconhecida: {}", req.permission_key))
+    // Strig accepts a target without an id, as "any of this kind": the match below refuses it.
+    let probe = strig::Grant::allow(
+        "new",
+        strig::SubjectMatcher::Any,
+        &req.permission_key,
+        strig::TargetSelector::kind(kind_name(to_catalog_target(req.target_kind))),
+    );
+    engine().validate_grant(&probe).map_err(|error| {
+        ApiError::Request(match error {
+            strig::GrantError::UnknownPermission(key) => format!("Permissão desconhecida: {key}"),
+            _ => format!("Alvo inválido para a permissão {}", req.permission_key),
+        })
     })?;
-
-    let target = to_catalog_target(req.target_kind);
-    let broad = matches!(target, TargetKind::Team | TargetKind::Global);
-    if !broad && !permission.targets.contains(&target) {
-        return Err(ApiError::Request(format!(
-            "Alvo inválido para a permissão {}",
-            req.permission_key
-        )));
-    }
 
     match req.target_kind {
         GrantTargetKind::BlockType => {

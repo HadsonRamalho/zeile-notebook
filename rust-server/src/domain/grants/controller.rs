@@ -3,14 +3,15 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::{Json, http::StatusCode};
+use diesel_async::scoped_futures::ScopedFutureExt;
 use uuid::Uuid;
 
 use crate::controllers::jwt::extract_claims_from_header;
 use crate::controllers::permissions::{
-    broadcast_capability_change, broadcast_capability_change_for_team, ensure_team_not_locked,
-    require_team_permission,
+    broadcast_capability_change, broadcast_capability_change_for_team, require_team_permission,
 };
 use crate::controllers::utils::get_conn;
+use crate::domain::team::access::change_team_access;
 use crate::models::error::ApiError;
 use crate::models::state::AppState;
 use crate::sec::catalog::{Tier, catalog};
@@ -73,26 +74,21 @@ pub async fn api_create_team_grant(
         }
     }
 
-    let grant = repository::create_grant(
-        conn,
-        NewPermissionGrant {
-            subject_kind: req.subject_kind,
-            subject_id: req.subject_id,
-            subject_principal: None,
-            scope_team_id: Some(team_id),
-            permission_key: req.permission_key,
-            target_kind: req.target_kind,
-            target_id: req.target_id,
-            target_value: req.target_value,
-            effect: req.effect,
-        },
-    )
+    let new_grant = NewPermissionGrant {
+        subject_kind: req.subject_kind,
+        subject_id: req.subject_id,
+        subject_principal: None,
+        scope_team_id: Some(team_id),
+        permission_key: req.permission_key,
+        target_kind: req.target_kind,
+        target_id: req.target_id,
+        target_value: req.target_value,
+        effect: req.effect,
+    };
+    let grant = change_team_access(conn, team_id, |conn| {
+        repository::create_grant(conn, new_grant).scope_boxed()
+    })
     .await?;
-
-    if let Err(e) = ensure_team_not_locked(conn, team_id, None).await {
-        repository::delete_grant_in_team(conn, grant.id, team_id).await?;
-        return Err(e);
-    }
 
     broadcast_capability_change_for_team(&state.pool, &state.presence_registry, team_id).await;
 
@@ -124,26 +120,10 @@ pub async fn api_delete_team_grant(
         ));
     }
 
-    repository::delete_grant_in_team(conn, grant_id, team_id).await?;
-
-    if let Err(e) = ensure_team_not_locked(conn, team_id, None).await {
-        repository::create_grant(
-            conn,
-            NewPermissionGrant {
-                subject_kind: grant.subject_kind,
-                subject_id: grant.subject_id,
-                subject_principal: grant.subject_principal,
-                scope_team_id: grant.scope_team_id,
-                permission_key: grant.permission_key,
-                target_kind: grant.target_kind,
-                target_id: grant.target_id,
-                target_value: grant.target_value,
-                effect: grant.effect,
-            },
-        )
-        .await?;
-        return Err(e);
-    }
+    change_team_access(conn, team_id, |conn| {
+        repository::delete_grant_in_team(conn, grant_id, team_id).scope_boxed()
+    })
+    .await?;
 
     broadcast_capability_change_for_team(&state.pool, &state.presence_registry, team_id).await;
 

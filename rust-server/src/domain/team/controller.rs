@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
 };
 use chrono::{Duration, Utc};
+use diesel_async::scoped_futures::ScopedFutureExt;
 use hyper::{HeaderMap, StatusCode};
 use rand::{Rng, distributions::Alphanumeric};
 use uuid::Uuid;
@@ -22,6 +23,7 @@ use crate::{
     models::{error::ApiError, state::AppState},
 };
 
+use super::access::change_team_access;
 use super::dto::{
     AcceptInviteRequest, CreateTeamPageRequest, InviteRequest, NewTeamRoleRequest,
     TeamMemberWithRoleView, TeamRoleView, TeamWithUserRoleView, UpdateMemberRoleRequest,
@@ -264,9 +266,12 @@ pub async fn api_remove_user_from_team(
         ));
     }
 
-    crate::controllers::permissions::ensure_team_not_locked(conn, team_id, Some(target)).await?;
+    let removed = change_team_access(conn, team_id, |conn| {
+        repository::remove_user_from_team(conn, team_id, target).scope_boxed()
+    })
+    .await;
 
-    match repository::remove_user_from_team(conn, team_id, target).await {
+    match removed {
         Ok(_) => {
             crate::controllers::permissions::broadcast_capability_change_for_team(
                 &state.pool,
@@ -307,18 +312,14 @@ pub async fn api_update_member_role(
         ));
     }
 
-    let previous_role = repository::find_team_member_with_role(conn, team_id, payload.user_id)
-        .await
-        .map(|(_, role)| role.id)?;
+    // a user who is not in the team is an error, not an update of nothing
+    repository::find_team_member_with_role(conn, team_id, payload.user_id).await?;
 
-    repository::update_member_role(conn, team_id, payload.user_id, payload.role_id).await?;
-
-    if let Err(e) =
-        crate::controllers::permissions::ensure_team_not_locked(conn, team_id, None).await
-    {
-        repository::update_member_role(conn, team_id, payload.user_id, previous_role).await?;
-        return Err(e);
-    }
+    change_team_access(conn, team_id, |conn| {
+        repository::update_member_role(conn, team_id, payload.user_id, payload.role_id)
+            .scope_boxed()
+    })
+    .await?;
 
     crate::controllers::permissions::broadcast_capability_change_for_team(
         &state.pool,
