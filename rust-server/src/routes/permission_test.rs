@@ -451,3 +451,139 @@ async fn making_a_notebook_private_drops_its_guests() {
 
     assert!(!client.settle().await, "the guest is disconnected");
 }
+
+async fn may(server: &Owner, user: Option<&Owner>, notebook: Uuid, key: &str) -> bool {
+    crate::controllers::permissions::capabilities(
+        &server.state.pool,
+        user.map(|user| user.user_id),
+        notebook,
+    )
+    .await
+    .expect("capabilities")
+    .can(key, &crate::controllers::permissions::TargetCtx::default())
+}
+
+async fn publish(owner: &Owner, public: bool) {
+    owner
+        .sql(format!(
+            "UPDATE notebooks SET is_public = {public} WHERE id = '{}'",
+            owner.notebook_id
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_private_notebook_ignores_leftover_public_grants() {
+    let Some((owner, guest)) = two_users().await else {
+        return;
+    };
+    publish(&owner, true).await;
+    let (status, body) = owner
+        .request(
+            "POST",
+            &format!("/api/notebook/{}/public-grants", owner.notebook_id),
+            json!({ "permissionKey": "notebook.edit", "effect": "allow" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let notebook = owner.notebook_id;
+    for (key, signed_in, anonymous) in [
+        ("notebook.view", true, true),
+        ("notebook.edit", true, false),
+        ("notebook.delete", false, false),
+    ] {
+        assert_eq!(may(&owner, Some(&guest), notebook, key).await, signed_in);
+        assert_eq!(may(&owner, None, notebook, key).await, anonymous);
+    }
+
+    publish(&owner, false).await;
+    for key in ["notebook.view", "notebook.edit"] {
+        assert!(!may(&owner, Some(&guest), notebook, key).await, "{key}");
+        assert!(!may(&owner, None, notebook, key).await, "{key}");
+        assert!(may(&owner, Some(&owner), notebook, key).await, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_deny_on_the_user_beats_the_allow_of_the_role() {
+    let Some((admin, member)) = two_users().await else {
+        return;
+    };
+    let team = admin.team().await;
+    team.join(&member, &["notebook.view", "notebook.edit"])
+        .await;
+    admin
+        .sql(format!(
+            "INSERT INTO permission_grants \
+             (subject_kind, subject_id, scope_team_id, permission_key, target_kind, effect) \
+             VALUES ('user', '{}', '{}', 'notebook.edit', 'team', 'deny')",
+            member.user_id, team.id
+        ))
+        .await;
+
+    assert!(team.allowed(&member, "notebook.view").await);
+    assert!(!team.allowed(&member, "notebook.edit").await);
+}
+
+#[tokio::test]
+async fn a_role_grants_nothing_in_another_team() {
+    let Some((admin, member)) = two_users().await else {
+        return;
+    };
+    let (team, other) = (admin.team().await, admin.team().await);
+    team.join(&member, &["team.manage"]).await;
+
+    assert!(team.allowed(&member, "notebook.delete").await);
+    assert!(!other.allowed(&member, "notebook.view").await);
+
+    other.join(&member, &["notebook.view"]).await;
+    assert!(other.allowed(&member, "notebook.view").await);
+    assert!(!other.allowed(&member, "notebook.delete").await);
+}
+
+#[tokio::test]
+async fn the_capabilities_json_keeps_its_shape() {
+    let Some((admin, member)) = two_users().await else {
+        return;
+    };
+    let team = admin.team().await;
+    team.join(&member, &["notebook.view"]).await;
+    let team_path = format!("/api/team/{}/capabilities", team.id);
+    let notebook_path = format!("/api/notebook/{}/capabilities", admin.notebook_id);
+    let team_grant = |key: &str| {
+        json!({
+            "permissionKey": key,
+            "effect": "allow",
+            "targetKind": "team",
+            "targetId": null,
+            "targetValue": null,
+        })
+    };
+
+    let (_, body) = member.request("GET", &team_path, Value::Null).await;
+    assert_eq!(
+        body,
+        json!({ "all": false, "grants": [team_grant("notebook.view")] })
+    );
+    let (_, body) = admin.request("GET", &team_path, Value::Null).await;
+    assert_eq!(
+        body,
+        json!({ "all": true, "grants": [team_grant("team.manage")] })
+    );
+
+    let (_, body) = admin.request("GET", &notebook_path, Value::Null).await;
+    assert_eq!(body, json!({ "all": true, "grants": [] }));
+    publish(&admin, true).await;
+    let (_, body) = member.request("GET", &notebook_path, Value::Null).await;
+    assert_eq!(
+        body,
+        json!({ "all": false, "grants": [{
+            "permissionKey": "notebook.view",
+            "effect": "allow",
+            "targetKind": "notebook",
+            "targetId": admin.notebook_id,
+            "targetValue": null,
+        }] })
+    );
+}
