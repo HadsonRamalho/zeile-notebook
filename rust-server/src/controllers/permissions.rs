@@ -742,4 +742,78 @@ mod tests {
         c.all = true;
         assert!(c.can("notebook.delete", &TargetCtx::default()));
     }
+
+    /// One row of `contracts/permission-decisions.json`, which the TypeScript engine reads too.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        name: String,
+        all: bool,
+        grants: Vec<CaseGrant>,
+        key: String,
+        target: CaseTarget,
+        expected: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CaseGrant {
+        permission_key: String,
+        effect: GrantEffect,
+        target_kind: GrantTargetKind,
+        target_id: Option<Uuid>,
+        target_value: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CaseTarget {
+        notebook_id: Uuid,
+        block_id: Option<Uuid>,
+        block_type: Option<String>,
+    }
+
+    impl Case {
+        fn decide(&self) -> bool {
+            let grants = self
+                .grants
+                .iter()
+                .map(|g| PermissionGrant {
+                    target_id: g.target_id,
+                    ..grant(
+                        &g.permission_key,
+                        g.effect,
+                        g.target_kind,
+                        g.target_value.as_deref(),
+                    )
+                })
+                .collect();
+            let mut capabilities = caps(grants);
+            capabilities.all = self.all;
+            capabilities.ctx.notebook_id = self.target.notebook_id;
+
+            capabilities.can(
+                &self.key,
+                &TargetCtx {
+                    block_id: self.target.block_id,
+                    block_type: self.target.block_type.clone(),
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn decision_table_matches_engine() {
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../contracts/permission-decisions.json"))
+                .expect("decision table");
+        assert!(cases.len() > 30);
+
+        let wrong: Vec<&str> = cases
+            .iter()
+            .filter(|case| case.decide() != case.expected)
+            .map(|case| case.name.as_str())
+            .collect();
+        assert!(wrong.is_empty(), "wrong decisions: {wrong:#?}");
+    }
 }
