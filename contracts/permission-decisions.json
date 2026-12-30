@@ -1,0 +1,974 @@
+[
+  {
+    "name": "no grant denies",
+    "all": false,
+    "grants": [],
+    "key": "notebook.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a grant of another key denies",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.export",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "the owner may do anything in the catalog",
+    "all": true,
+    "grants": [],
+    "key": "notebook.delete",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": true
+  },
+  {
+    "name": "the owner is not stopped by a deny",
+    "all": true,
+    "grants": [
+      {
+        "permissionKey": "notebook.delete",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.delete",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": true
+  },
+  {
+    "name": "a general key allows the granular one",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": true
+  },
+  {
+    "name": "a granular key does not allow the general one",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "implication crosses three levels",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.view",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "a view grant does not allow editing",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.view",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.edit",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "team allow beats global deny",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "team deny beats global allow",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "notebook allow beats team deny",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "notebook deny beats team allow",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "block_type allow beats notebook deny",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "block_type deny beats notebook allow",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "block allow beats block_type deny",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "block deny beats block_type allow",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "block allow beats global deny",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "deny",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": null
+    },
+    "expected": true
+  },
+  {
+    "name": "specificity beats key generality",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "deny wins a tie on global, allow first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on global, deny first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "global",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on team, allow first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on team, deny first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on notebook, allow first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on notebook, deny first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000001",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on block_type, allow first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on block_type, deny first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on block, allow first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "deny wins a tie on block, deny first",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "deny",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "a general deny wins a tie with a granular allow",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "deny",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a grant on another notebook is ignored",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.view",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": "00000000-0000-0000-0000-000000000002",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a grant on another block is ignored",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b2",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a grant on another block type is ignored",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "go"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "a block type grant needs a block type in the question",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "rust"
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a block grant needs a block in the question",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": "00000000-0000-0000-0000-0000000000b1",
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a deny on one block type leaves the others",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.view",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.blocks.go.view",
+        "effect": "deny",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": "go"
+      }
+    ],
+    "key": "notebook.blocks.rust.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": "rust"
+    },
+    "expected": true
+  },
+  {
+    "name": "a notebook allow without an id matches nothing",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.view",
+        "effect": "allow",
+        "targetKind": "notebook",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a block type allow without a value matches nothing",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.rust.execute",
+        "effect": "allow",
+        "targetKind": "block_type",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.rust.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": "rust"
+    },
+    "expected": false
+  },
+  {
+    "name": "a block allow without an id matches nothing",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.blocks.execute",
+        "effect": "allow",
+        "targetKind": "block",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.blocks.execute",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": "00000000-0000-0000-0000-0000000000b1",
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a notebook deny without an id matches nothing",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "notebook.view",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "notebook.view",
+        "effect": "deny",
+        "targetKind": "notebook",
+        "targetId": null,
+        "targetValue": null
+      }
+    ],
+    "key": "notebook.view",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": true
+  },
+  {
+    "name": "a chat allow has no effect",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "chat.messages.send",
+        "effect": "allow",
+        "targetKind": "chat",
+        "targetId": "00000000-0000-0000-0000-0000000000c1",
+        "targetValue": null
+      }
+    ],
+    "key": "chat.messages.send",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": false
+  },
+  {
+    "name": "a chat deny has no effect",
+    "all": false,
+    "grants": [
+      {
+        "permissionKey": "chat.messages.send",
+        "effect": "allow",
+        "targetKind": "team",
+        "targetId": null,
+        "targetValue": null
+      },
+      {
+        "permissionKey": "chat.messages.send",
+        "effect": "deny",
+        "targetKind": "chat",
+        "targetId": "00000000-0000-0000-0000-0000000000c1",
+        "targetValue": null
+      }
+    ],
+    "key": "chat.messages.send",
+    "target": {
+      "notebookId": "00000000-0000-0000-0000-000000000001",
+      "blockId": null,
+      "blockType": null
+    },
+    "expected": true
+  }
+]
