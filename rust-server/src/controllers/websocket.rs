@@ -430,7 +430,7 @@ async fn apply_batch(notebook: &Arc<ActiveNotebook>) {
 
 // single-flight broadcaster: coalesces bursts of mutations from N clients into
 // one generation per peer, instead of O(N) lock acquisitions per change
-fn trigger_broadcast(notebook: Arc<ActiveNotebook>) {
+pub(crate) fn trigger_broadcast(notebook: Arc<ActiveNotebook>) {
     notebook.dirty.store(true, Ordering::Release);
     if notebook
         .broadcasting

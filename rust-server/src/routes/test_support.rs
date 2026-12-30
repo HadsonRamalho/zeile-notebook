@@ -160,6 +160,37 @@ impl Owner {
         })
     }
 
+    pub async fn sql(&self, statement: String) {
+        use diesel_async::RunQueryDsl;
+
+        let mut conn = self.state.pool.get().await.expect("test connection");
+        diesel::sql_query(statement)
+            .execute(&mut conn)
+            .await
+            .expect("test statement");
+    }
+
+    /// Creates a team administered by this user, as the app does.
+    pub async fn team(&self) -> Team<'_> {
+        let team = Team {
+            admin: self,
+            id: uuid::Uuid::new_v4(),
+            notebook_id: uuid::Uuid::new_v4(),
+        };
+        self.sql(format!(
+            "INSERT INTO teams (id, name) VALUES ('{}', 'Test team')",
+            team.id
+        ))
+        .await;
+        self.sql(format!(
+            "INSERT INTO notebooks (id, team_id, title) VALUES ('{}', '{}', 'Team notebook')",
+            team.notebook_id, team.id
+        ))
+        .await;
+        team.join(self, &["team.manage"]).await;
+        team
+    }
+
     pub fn access_token(&self) -> &str {
         &self.token
     }
@@ -209,6 +240,71 @@ impl Owner {
             serde_json::from_str(&text).unwrap_or_else(|_| serde_json::Value::String(text.clone()));
 
         (status, json)
+    }
+}
+
+pub struct Team<'a> {
+    admin: &'a Owner,
+    pub id: uuid::Uuid,
+    pub notebook_id: uuid::Uuid,
+}
+
+impl Team<'_> {
+    pub async fn role(&self, keys: &[&str]) -> uuid::Uuid {
+        let role = uuid::Uuid::new_v4();
+        self.admin
+            .sql(format!(
+                "INSERT INTO team_roles (id, team_id, name) VALUES ('{role}', '{}', 'Role {role}')",
+                self.id
+            ))
+            .await;
+        for key in keys {
+            self.grant(role, key, "team", None, "allow").await;
+        }
+        role
+    }
+
+    /// Adds `user` with a role of its own holding `keys` on the whole team.
+    pub async fn join(&self, user: &Owner, keys: &[&str]) -> uuid::Uuid {
+        let role = self.role(keys).await;
+        self.admin
+            .sql(format!(
+                "INSERT INTO team_members (team_id, user_id, role_id) \
+                 VALUES ('{}', '{}', '{role}')",
+                self.id, user.user_id
+            ))
+            .await;
+        role
+    }
+
+    pub async fn grant(
+        &self,
+        role: uuid::Uuid,
+        key: &str,
+        target_kind: &str,
+        target_id: Option<uuid::Uuid>,
+        effect: &str,
+    ) {
+        let target_id = target_id.map_or("NULL".to_string(), |id| format!("'{id}'"));
+        self.admin
+            .sql(format!(
+                "INSERT INTO permission_grants \
+                 (subject_kind, subject_id, scope_team_id, permission_key, target_kind, target_id, effect) \
+                 VALUES ('role', '{role}', '{}', '{key}', '{target_kind}', {target_id}, '{effect}')",
+                self.id
+            ))
+            .await;
+    }
+
+    pub async fn allowed(&self, user: &Owner, key: &str) -> bool {
+        crate::controllers::permissions::capabilities(
+            &self.admin.state.pool,
+            Some(user.user_id),
+            self.notebook_id,
+        )
+        .await
+        .expect("capabilities")
+        .can(key, &crate::controllers::permissions::TargetCtx::default())
     }
 }
 
