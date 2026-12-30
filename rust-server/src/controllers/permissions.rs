@@ -33,6 +33,18 @@ pub struct NotebookCtx {
     pub is_public: bool,
 }
 
+impl NotebookCtx {
+    /// For permissions on the team itself, with no notebook involved.
+    pub fn team(team_id: Uuid) -> Self {
+        Self {
+            notebook_id: Uuid::nil(),
+            team_id: Some(team_id),
+            owner_user_id: None,
+            is_public: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TargetCtx {
     pub block_id: Option<Uuid>,
@@ -226,12 +238,7 @@ pub async fn require_team_permission(
     team_id: Uuid,
     key: &str,
 ) -> Result<(), ApiError> {
-    let ctx = NotebookCtx {
-        notebook_id: Uuid::nil(),
-        team_id: Some(team_id),
-        owner_user_id: None,
-        is_public: false,
-    };
+    let ctx = NotebookCtx::team(team_id);
     let caps = resolve_capabilities(conn, ctx, Some(user_id)).await?;
     if caps.can(key, &TargetCtx::default()) {
         Ok(())
@@ -240,25 +247,13 @@ pub async fn require_team_permission(
     }
 }
 
-pub const CRITICAL_TEAM_KEYS: &[&str] = &[
-    "notebook.manage_privacy",
-    "notebook.pages.delete",
-    "team.invite_users",
-    "team.remove_users",
-];
-
 pub async fn member_has_capability(
     conn: &mut AsyncPgConnection,
     team_id: Uuid,
     user_id: Uuid,
     key: &str,
 ) -> Result<bool, ApiError> {
-    let ctx = NotebookCtx {
-        notebook_id: Uuid::nil(),
-        team_id: Some(team_id),
-        owner_user_id: None,
-        is_public: false,
-    };
+    let ctx = NotebookCtx::team(team_id);
     let caps = resolve_capabilities(conn, ctx, Some(user_id)).await?;
     Ok(caps.can(key, &TargetCtx::default()))
 }
@@ -272,32 +267,6 @@ pub async fn caller_role_in_team(
         .await
         .ok()
         .map(|(_, role)| role.id)
-}
-
-pub async fn ensure_team_not_locked(
-    conn: &mut AsyncPgConnection,
-    team_id: Uuid,
-    exclude_user: Option<Uuid>,
-) -> Result<(), ApiError> {
-    let members = crate::domain::team::find_team_members_with_roles(conn, team_id).await?;
-    for key in CRITICAL_TEAM_KEYS {
-        let mut covered = false;
-        for (member, _) in &members {
-            if Some(member.user_id) == exclude_user {
-                continue;
-            }
-            if member_has_capability(conn, team_id, member.user_id, key).await? {
-                covered = true;
-                break;
-            }
-        }
-        if !covered {
-            return Err(ApiError::Request(format!(
-                "A operação deixaria o time sem nenhum membro com a permissão '{key}'",
-            )));
-        }
-    }
-    Ok(())
 }
 
 pub async fn capabilities(
@@ -494,12 +463,7 @@ pub async fn api_get_team_capabilities(
     OptionalAuthUser(user_id): OptionalAuthUser,
     DbConn(mut conn): DbConn,
 ) -> Result<(StatusCode, Json<CapabilitySnapshot>), ApiError> {
-    let ctx = NotebookCtx {
-        notebook_id: Uuid::nil(),
-        team_id: Some(team_id),
-        owner_user_id: None,
-        is_public: false,
-    };
+    let ctx = NotebookCtx::team(team_id);
     let caps = resolve_capabilities(&mut conn, ctx, user_id).await?;
 
     Ok((StatusCode::OK, Json(caps.snapshot())))

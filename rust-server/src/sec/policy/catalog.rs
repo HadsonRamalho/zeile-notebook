@@ -8,7 +8,7 @@ pub const BLOCK: &str = "block";
 pub const BLOCK_TYPE: &str = "block_type";
 pub const CHAT: &str = "chat";
 
-fn kind_name(kind: TargetKind) -> &'static str {
+pub fn kind_name(kind: TargetKind) -> &'static str {
     match kind {
         TargetKind::Team => TEAM,
         TargetKind::Notebook => NOTEBOOK,
